@@ -13,7 +13,7 @@
   const DETAILS_TTL_MS = 6 * 60 * 60 * 1000;
   const DETAILS_RETRY_MS = 60 * 1000;
   // An Actor missing any of these needs its own record fetched.
-  const DETAIL_FIELDS = ["monthlyRuns", "bookmarks", "createdAt", "modifiedAt"];
+  const DETAIL_FIELDS = ["monthlyRuns", "bookmarks", "createdAt", "modifiedAt", "builtAt"];
   // Sorts and filters that wait for those records.
   const DETAIL_SORT_KEYS = ["monthlyRuns", "bookmarks", "newest", "updated"];
   const RANK_METRIC_KEYS = AAP_PROFILE_SORT.RANK_METRIC_KEYS || ["totalUsers", "monthlyUsers", "totalRuns"];
@@ -192,6 +192,7 @@
     calendar: "M3.333 7.5h13.334M6.667 2.5v3.333M13.333 2.5v3.333M4.167 4.167h11.666c.46 0 .834.373.834.833v10.833c0 .46-.373.834-.834.834H4.167a.833.833 0 0 1-.834-.834V5c0-.46.373-.833.834-.833",
     star: "m10 2.5 2.318 4.697 5.182.753-3.75 3.655.885 5.162L10 14.33l-4.635 2.437.885-5.162L2.5 7.95l5.182-.753z",
     bookmark: "M5 3.333c0-.46.373-.833.833-.833h8.334c.46 0 .833.373.833.833V17.5L10 14.167 5 17.5z",
+    refresh: "M16.667 10a6.667 6.667 0 1 1-1.953-4.714M16.667 3.333v3.334h-3.334",
   };
 
   function metricIcon(name) {
@@ -220,6 +221,8 @@
     const runMetrics = [
       ["totalRuns", "Total runs", stats?.totalRuns, "trend"],
       ["monthlyRuns", "Monthly runs", stats?.monthlyRunsComplete ? stats.monthlyRuns : null, "calendar", true],
+      // Share of the builder's Actors whose live version was built this week.
+      ["updatedThisWeek", "Updated this week", stats?.updatedComplete ? stats.updatedThisWeek : null, "refresh", true, formatShare, updatedTitle(stats)],
     ];
     const communityMetrics = [
       [null, "Reviews", stats?.totalReviews, "star"],
@@ -244,24 +247,25 @@
       reusableSlots.delete(metricKey);
       return slot;
     };
-    const createRows = (metrics, className) => metrics.map(([metricKey, label, value, icon, fromDetails]) => {
+    const createRows = (metrics, className) => metrics.map(([metricKey, label, value, icon, fromDetails, format = formatCompact, valueTitle = ""]) => {
       const row = createElement("div", `aap-profile-run-metric ${className}`.trim());
       const iconElement = createElement("span", "aap-profile-run-metric-icon");
       iconElement.setAttribute("aria-hidden", "true");
       iconElement.appendChild(metricIcon(icon));
       // Saved numbers stay on screen while a fresh copy loads or if it fails.
-      let displayValue = state.profileStats ? formatCompact(value) : loading ? "Loading…" : error ? "Unavailable" : formatCompact(value);
-      let detailTitle = "";
+      let displayValue = state.profileStats ? format(value) : loading ? "Loading…" : error ? "Unavailable" : format(value);
+      let detailTitle = value != null ? valueTitle : "";
       if (fromDetails && state.profileStats && value == null && state.actorDetailsStatus !== "done") {
+        const noun = metricKey === "updatedThisWeek" ? "build dates" : label.toLowerCase();
         if (state.actorDetailsStatus === "failed") {
           displayValue = "Unavailable";
           const count = state.actorDetailsMissing;
           detailTitle = count
-            ? `Couldn't load ${label.toLowerCase()} for ${count.toLocaleString()} ${count === 1 ? "Actor" : "Actors"}. Retrying in a minute.`
-            : `Couldn't load ${label.toLowerCase()}. Retrying in a minute.`;
+            ? `Couldn't load ${noun} for ${count.toLocaleString()} ${count === 1 ? "Actor" : "Actors"}. Retrying in a minute.`
+            : `Couldn't load ${noun}. Retrying in a minute.`;
         } else {
           displayValue = "Loading…";
-          detailTitle = `Counting ${label.toLowerCase()} across every Actor`;
+          detailTitle = `Counting ${noun} across every Actor`;
         }
       }
       const text = createElement("span", "aap-profile-run-metric-text");
@@ -286,6 +290,16 @@
     );
     state.profileStatsHost.setAttribute("aria-label", "Run activity and community metrics");
     state.profileStatsHost.setAttribute("aria-live", "off");
+  }
+
+  function formatShare(value) {
+    return value == null ? "–" : `${Math.round(value * 100)}%`;
+  }
+
+  function updatedTitle(stats) {
+    if (!stats?.updatedComplete) return "";
+    const { updatedWeekCount: week, updatedKnown: known } = stats;
+    return `${week.toLocaleString()} of ${known.toLocaleString()} Actors had their live version built in the last 7 days`;
   }
 
   function resetProfileStats() {
@@ -329,12 +343,28 @@
       ...AAP_PROFILE_SORT.aggregateActorStats(merged),
       monthlyRunsComplete: AAP_PROFILE_SORT.hasMetricForAll(merged, "monthlyRuns"),
       bookmarksComplete: AAP_PROFILE_SORT.hasMetricForAll(merged, "bookmarks"),
+      ...updatedThisWeek(merged),
+    };
+  }
+
+  // Shown once every listed Actor's own record has arrived.
+  function updatedThisWeek(actors) {
+    const summary = self.AAP_FRESHNESS?.summarize(actors.map((actor) => actor.builtAt));
+    const listed = actors.filter((actor) => actor?.id && actor.username && actor.name);
+    const details = state.actorDetails;
+    const complete = Boolean(summary) && listed.length > 0 && !!details && listed.every((actor) => details.has(actor.id));
+    return {
+      updatedComplete: complete,
+      updatedThisWeek: complete ? summary.weekShare : null,
+      updatedWeekCount: summary?.counts.week ?? 0,
+      updatedKnown: summary?.known ?? 0,
     };
   }
 
   function detailsCacheScope(routeKey) {
-    // v2: adds created, modified, and last-run dates.
-    return `profile-details:v2:${routeKey}`;
+    // v3: adds the live version's build date (v2 added created, modified,
+    // and last-run dates).
+    return `profile-details:v3:${routeKey}`;
   }
 
   function needsActorDetails() {
@@ -598,7 +628,7 @@
 
   function metricDisplay(actor, key) {
     if (key === "newest") return formatDate(actor?.createdAt);
-    if (key === "updated") return formatDate(actor?.modifiedAt);
+    if (key === "updated") return formatDate(actor?.builtAt);
     return formatCompact(metricValue(actor, key));
   }
 

@@ -112,10 +112,13 @@ assert.deepEqual(Array.from(helpers.sortActors(actors, "default"), (actor) => ac
 assert.equal(helpers.metricValue(actors[0], "newest"), null, "no date is unknown, not the Store position");
 assert.equal(helpers.metricValue(actors[0], "updated"), null);
 assert.equal(helpers.SORT_OPTIONS.filter((option) => option.storeSort).length, 0, "no sort relies on the Store's sortBy");
+// "Recently updated" follows the live build, not the Store's modifiedAt
+// (which also moves on settings edits): actor-b was edited last but built
+// first.
 const dated = helpers.applyActorDetails(actors, {
-  "actor-a": { createdAt: "2026-01-05T00:00:00.000Z", modifiedAt: "2026-11-01T00:00:00.000Z", lastRunAt: "2026-12-01T10:00:00.000Z" },
-  "actor-b": { createdAt: "2026-03-01T00:00:00.000Z", modifiedAt: "2026-10-01T00:00:00.000Z" },
-  "actor-c": { createdAt: "2025-12-01T00:00:00.000Z", modifiedAt: "2026-12-01T00:00:00.000Z" },
+  "actor-a": { createdAt: "2026-01-05T00:00:00.000Z", modifiedAt: "2026-11-01T00:00:00.000Z", builtAt: "2026-10-20T00:00:00.000Z", lastRunAt: "2026-12-01T10:00:00.000Z" },
+  "actor-b": { createdAt: "2026-03-01T00:00:00.000Z", modifiedAt: "2026-12-02T00:00:00.000Z", builtAt: "2026-09-01T00:00:00.000Z" },
+  "actor-c": { createdAt: "2025-12-01T00:00:00.000Z", modifiedAt: "2026-12-01T00:00:00.000Z", builtAt: "2026-12-01T00:00:00.000Z" },
 });
 assert.equal(dated[0].lastRunAt, "2026-12-01T10:00:00.000Z");
 assert.deepEqual(Array.from(helpers.sortActors(dated, "newest"), (actor) => actor.name), ["actor-b", "actor-a", "actor-c", "actor-d"]);
@@ -197,6 +200,7 @@ assert.deepEqual(
     data: {
       createdAt: "2026-06-10T06:03:37.607Z",
       modifiedAt: "2026-12-03T09:28:24.071Z",
+      taggedBuilds: { latest: { buildNumber: "0.1.6", finishedAt: "2026-12-01T13:04:17.064Z" } },
       stats: { publicActorRunStats30Days: { SUCCEEDED: 27, TOTAL: 30 }, bookmarkCount: 4, lastRunStartedAt: "2026-12-04T15:03:19.017Z" },
     },
   }) },
@@ -206,16 +210,18 @@ assert.deepEqual(
     createdAt: "2026-06-10T06:03:37.607Z",
     modifiedAt: "2026-12-03T09:28:24.071Z",
     lastRunAt: "2026-12-04T15:03:19.017Z",
+    // The live version's build, not the Store's "Last modified".
+    builtAt: "2026-12-01T13:04:17.064Z",
   },
 );
 assert.deepEqual(
   { ...helpers.actorDetailStats({ data: { stats: { publicActorRunStats30Days: { SUCCEEDED: 2, FAILED: 1 }, bookmarkCount: 0 } } }) },
-  { monthlyRuns: 3, bookmarks: 0, createdAt: null, modifiedAt: null, lastRunAt: null },
+  { monthlyRuns: 3, bookmarks: 0, createdAt: null, modifiedAt: null, lastRunAt: null, builtAt: null },
   "statuses add up when TOTAL is missing",
 );
 assert.deepEqual(
   { ...helpers.actorDetailStats({ data: { stats: { bookmarkCount: 1 } } }) },
-  { monthlyRuns: 0, bookmarks: 1, createdAt: null, modifiedAt: null, lastRunAt: null },
+  { monthlyRuns: 0, bookmarks: 1, createdAt: null, modifiedAt: null, lastRunAt: null, builtAt: null },
   "Apify omits the 30-day block when nothing ran",
 );
 assert.equal(helpers.actorDetailStats({ data: {} }), null);
@@ -230,5 +236,7 @@ assert.equal(helpers.hasMetricForAll(allDetailed, "monthlyRuns"), true);
 assert.equal(helpers.aggregateActorStats(allDetailed).monthlyRuns, 4);
 assert.equal(helpers.aggregateActorStats(allDetailed).totalBookmarks, 3);
 assert.equal(helpers.applyActorDetails(actors, { "actor-a": { monthlyRuns: 99 } })[0].monthlyRuns, 7, "the catalog's own value wins");
+const built = helpers.applyActorDetails(storeOnly, { s1: { monthlyRuns: 1, builtAt: "2026-12-01T13:04:17.064Z" } });
+assert.equal(built[0].builtAt, "2026-12-01T13:04:17.064Z", "the build date reaches the Actor for the profile's freshness row");
 
 console.log("Profile Actor sorting tests passed");

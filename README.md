@@ -38,7 +38,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/02-portfolio.png" alt="Actor portfolio: $8,875 revenue, 4 Actors needing action, 2 growing, and a table ranking Actors by revenue."><br>
       <b>Every Actor ranked</b><br>
-      <sub>Revenue, profit, paying users, failed runs and pace against last month, with Actors to fix, reprice or promote flagged.</sub>
+      <sub>Revenue, profit, paying users, failed runs, pace against last month and days since the last build, with Actors to fix, reprice, promote or rebuild flagged.</sub>
     </td>
   </tr>
   <tr>

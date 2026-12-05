@@ -3,8 +3,10 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 const context = { self: {} };
+vm.runInNewContext(fs.readFileSync("lib/freshness.js", "utf8"), context);
 vm.runInNewContext(fs.readFileSync("lib/portfolio.js", "utf8"), context);
 const model = context.self.AAP_PORTFOLIO_MODEL;
+const freshness = context.self.AAP_FRESHNESS;
 
 function item(id, { revenue = 0, cost = 0, paying = 0, free = 0, runs = 0, failed = 0, timedOut = 0, aborted = 0, results = 0, deprecated = false } = {}) {
   return {
@@ -246,5 +248,126 @@ assert.equal(pages(2, 18), "[0,1,2,3,null,17]");
 assert.equal(pages(8, 18), "[0,null,7,8,9,null,17]");
 assert.equal(pages(17, 18), "[0,null,14,15,16,17]");
 assert.equal(pages(15, 18), "[0,null,14,15,16,17]");
+
+// ---- Freshness: the live version's build date ------------------------------
+const DAY = 24 * 60 * 60 * 1000;
+const buildNow = Date.UTC(2026, 11, 5, 12);
+const daysAgo = (days, extraHours = 0) => new Date(buildNow - days * DAY - extraHours * 3600 * 1000).toISOString();
+
+assert.equal(freshness.builtAtOf({ data: { taggedBuilds: { latest: { finishedAt: "2026-12-03T09:22:15.303Z" } } } }), "2026-12-03T09:22:15.303Z");
+assert.equal(freshness.builtAtOf({ taggedBuilds: { latest: { finishedAt: "2026-12-03T09:22:15.303Z" } } }), "2026-12-03T09:22:15.303Z");
+assert.equal(freshness.builtAtOf({ data: { modifiedAt: "2026-12-04T00:00:00Z" } }), null, "Last modified is not a build");
+assert.equal(freshness.builtAtOf({ data: { taggedBuilds: { latest: { finishedAt: "not a date" } } } }), null);
+assert.equal(freshness.builtAtOf(null), null);
+
+// Whole days, so "7d ago" and "This week" agree.
+assert.equal(freshness.ageDays(daysAgo(7, 20), buildNow), 7);
+assert.equal(freshness.ageDays(daysAgo(0, 3), buildNow), 0);
+assert.equal(freshness.ageDays(null, buildNow), null);
+assert.equal(freshness.ageDays(new Date(buildNow + DAY).toISOString(), buildNow), 0, "a clock ahead of ours is not negative");
+assert.deepEqual([0, 7, 8, 30, 31, 60, 61, null].map(freshness.bucketOf), ["week", "week", "month", "month", "late", "late", "old", null]);
+assert.deepEqual([0, 2, 59, 60, 400].map(freshness.ageLabel), ["today", "2d ago", "59d ago", "2mo ago", "1y ago"]);
+const summary = freshness.summarize([daysAgo(1), daysAgo(3), daysAgo(20), daysAgo(45), daysAgo(90), null, "bad"], buildNow);
+assert.deepEqual({ ...summary.counts }, { week: 2, month: 1, late: 1, old: 1 });
+assert.equal(summary.known, 5);
+assert.equal(summary.weekShare, 0.4);
+assert.equal(freshness.summarize([], buildNow).weekShare, null);
+
+// Update overdue: no build in 30+ days, only on Actors that matter.
+const december = model.normalizeRows([
+  item("coreOld", { revenue: 40, cost: 2, paying: 3, runs: 200 }),
+  item("coreFresh", { revenue: 30, cost: 1, paying: 2, runs: 100 }),
+  item("payingOld", { revenue: 0.5, paying: 1, runs: 5 }),
+  // The top quarter by users starts at 5 here (the floor).
+  item("popularFree", { free: 12, runs: 40 }),
+  item("quietFree", { free: 2, runs: 4 }),
+  item("idleOld", {}),
+  item("deprecatedOld", { revenue: 1, paying: 2, runs: 8, deprecated: true }),
+  item("private", { revenue: 2, paying: 1, runs: 6 }),
+  item("unchecked", { revenue: 3, paying: 1, runs: 9 }),
+]);
+const builds = {
+  coreOld: { builtAt: daysAgo(40), modifiedAt: daysAgo(5) },
+  coreFresh: { builtAt: daysAgo(3), modifiedAt: daysAgo(3) },
+  payingOld: { builtAt: daysAgo(31), modifiedAt: daysAgo(31) },
+  popularFree: { builtAt: daysAgo(52), modifiedAt: daysAgo(52) },
+  quietFree: { builtAt: daysAgo(45), modifiedAt: daysAgo(45) },
+  idleOld: { builtAt: daysAgo(90), modifiedAt: daysAgo(90) },
+  deprecatedOld: { builtAt: daysAgo(45), modifiedAt: daysAgo(45) },
+  private: null,
+  unchecked: { builtAt: daysAgo(2), modifiedAt: daysAgo(2) },
+};
+const withBuilds = model.analyze({ rowsByMonth: { "2026-12-01": december }, builds, now: buildNow });
+const byIdB = Object.fromEntries(withBuilds.rows.map((row) => [row.id, row]));
+const overdue = [...withBuilds.rows.filter((row) => model.hasAction(row, "overdue")).map((row) => row.id)].sort();
+assert.deepEqual(overdue, ["coreOld", "payingOld", "popularFree"]);
+assert.equal(byIdB.coreOld.buildAge, 40);
+assert.equal(byIdB.coreOld.freshness, "late");
+assert.equal(byIdB.coreFresh.freshness, "week");
+assert.equal(byIdB.idleOld.freshness, "old");
+assert.equal(byIdB.private.buildChecked, true);
+assert.equal(byIdB.private.publicRecord, false);
+assert.equal(byIdB.private.buildAge, null);
+assert.equal(byIdB.coreOld.actions.find((item) => item.key === "overdue").text, "40 days since build");
+// Sorted by revenue, then users for Actors that earn nothing.
+const overdueImpact = (id) => byIdB[id].actions.find((item) => item.key === "overdue").impact;
+assert.ok(overdueImpact("coreOld") > overdueImpact("payingOld"));
+assert.ok(overdueImpact("payingOld") > overdueImpact("popularFree"));
+assert.ok(overdueImpact("popularFree") > 0);
+assert.equal(withBuilds.thresholds.overdueDays, 30);
+assert.equal(withBuilds.thresholds.overdueUsers, 5);
+assert.equal(withBuilds.thresholds.buildsReady, true);
+// It counts as needing action but adds nothing to the money at stake.
+assert.equal(withBuilds.summary.overdueCount, 3);
+assert.equal(withBuilds.summary.actionCount, withBuilds.summary.moneyActionCount + 3);
+const withoutBuilds = model.analyze({ rowsByMonth: { "2026-12-01": december }, now: buildNow });
+assert.equal(withBuilds.summary.atRisk, withoutBuilds.summary.atRisk);
+assert.equal(withoutBuilds.summary.overdueCount, 0);
+assert.equal(withoutBuilds.thresholds.buildsReady, false);
+assert.ok(withoutBuilds.rows.every((row) => row.buildAge == null && !row.buildChecked));
+assert.deepEqual({ ...withBuilds.summary.freshness.counts }, { week: 2, month: 0, late: 5, old: 1 });
+assert.equal(withBuilds.summary.freshness.known, 8);
+
+// An Actor not checked yet (a failed request, or new to the range) has no
+// age, and leaves Update overdue unknown for the day.
+const { unchecked: _skipped, ...partialBuilds } = builds;
+const partial = model.analyze({ rowsByMonth: { "2026-12-01": december }, builds: partialBuilds, now: buildNow });
+const partialUnchecked = partial.rows.find((row) => row.id === "unchecked");
+assert.equal(partialUnchecked.buildChecked, false);
+assert.equal(partialUnchecked.freshness, null);
+assert.equal(partial.thresholds.buildsReady, false);
+assert.equal(model.snapshot(partial, "2026-12-05").builds, false);
+// Actors without a Store name can't be checked and don't hold it up.
+const nameless = model.normalizeRows([{ ...item("nameless", { revenue: 1, paying: 1, runs: 2 }), actor: { _id: "nameless", title: "Nameless" } }]);
+assert.equal(model.analyze({ rowsByMonth: { "2026-12-01": [...december, ...nameless] }, builds, now: buildNow }).thresholds.buildsReady, true);
+
+// While dates arrive, Update overdue is not final.
+const arriving = model.analyze({ rowsByMonth: { "2026-12-01": december }, builds, buildsLoading: true, now: buildNow });
+assert.equal(arriving.thresholds.buildsReady, false);
+assert.equal(arriving.thresholds.buildsLoading, true);
+assert.equal(model.snapshot(arriving, "2026-12-05").builds, false);
+assert.equal(model.snapshot(withBuilds, "2026-12-05").builds, true);
+
+// "Changed since" compares Update overdue only when both days knew builds.
+const before = model.snapshot(withoutBuilds, "2026-12-04");
+model.compareSnapshot(withBuilds, before);
+assert.equal(withBuilds.rows.filter((row) => row.change).length, 0, "a first load of build dates is not a change");
+const knownBefore = { ...model.snapshot(withoutBuilds, "2026-12-04"), builds: true };
+model.compareSnapshot(withBuilds, knownBefore);
+assert.deepEqual([...withBuilds.rows.filter((row) => row.change).map((row) => row.id)].sort(), ["coreOld", "payingOld", "popularFree"]);
+assert.deepEqual([...byIdB.coreOld.change.added], ["overdue"]);
+
+// A renamed Actor goes by its latest name across a range (its public record
+// is looked up by it).
+const renamedRange = model.analyze({
+  rowsByMonth: {
+    "2026-10-01": model.normalizeRows([{ ...item("r1", { revenue: 2, paying: 1, runs: 4 }), actor: { _id: "r1", title: "Old title", name: "old-name", username: "dev" } }]),
+    "2026-11-01": model.normalizeRows([{ ...item("r1", { revenue: 3, paying: 1, runs: 5 }), actor: { _id: "r1", title: "New title", name: "new-name", username: "dev" } }]),
+  },
+  now: Date.UTC(2026, 10, 20),
+});
+assert.equal(renamedRange.rows[0].name, "new-name");
+assert.equal(renamedRange.rows[0].title, "New title");
+assert.equal(renamedRange.rows[0].revenue, 5);
 
 console.log("Actor portfolio analysis tests passed");

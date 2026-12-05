@@ -1747,6 +1747,52 @@ body.theme-dark .aap-portfolio-segmented .aap-portfolio-tab[aria-pressed="true"]
 .aap-portfolio-tab-dot-good { background: var(--aap-success); }
 .aap-portfolio-tab-dot-accent { background: var(--aap-accent); }
 
+/* Last build age (lib/freshness.js): this week, 8 to 30 days, 1 to 2
+   months, 2+ months. The same tones mark the filter chips, the Updated
+   column and the bar in the "Updated this week" tile. */
+.aap-portfolio-tab-dot-fresh-week,
+.aap-portfolio-fresh-week { --aap-fresh: var(--aap-success); }
+.aap-portfolio-tab-dot-fresh-month,
+.aap-portfolio-fresh-month { --aap-fresh: var(--aap-accent); }
+.aap-portfolio-tab-dot-fresh-late,
+.aap-portfolio-fresh-late { --aap-fresh: var(--aap-warning); }
+.aap-portfolio-tab-dot-fresh-old,
+.aap-portfolio-fresh-old { --aap-fresh: var(--aap-danger); }
+.aap-portfolio-tab-dot[class*="aap-portfolio-tab-dot-fresh-"] { background: var(--aap-fresh); }
+.aap-portfolio-tab:has(.aap-portfolio-tab-dot-fresh-week) { --aap-chip-tone: var(--aap-success); }
+.aap-portfolio-tab:has(.aap-portfolio-tab-dot-fresh-month) { --aap-chip-tone: var(--aap-accent); }
+.aap-portfolio-tab:has(.aap-portfolio-tab-dot-fresh-late) { --aap-chip-tone: var(--aap-warning); }
+.aap-portfolio-tab:has(.aap-portfolio-tab-dot-fresh-old) { --aap-chip-tone: var(--aap-danger); }
+
+.aap-portfolio-fresh-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--aap-fresh);
+  vertical-align: 2px;
+}
+
+.aap-portfolio-freshness-bar {
+  display: flex;
+  gap: 2px;
+  max-width: 220px;
+  height: 6px;
+  margin: 4px 0 2px;
+}
+
+.aap-portfolio-freshness-segment {
+  flex: 1 1 0;
+  min-width: 3px;
+  border-radius: 1px;
+  background: var(--aap-fresh);
+}
+
+.aap-portfolio-freshness-segment:first-child { border-radius: 3px 1px 1px 3px; }
+.aap-portfolio-freshness-segment:last-child { border-radius: 1px 3px 3px 1px; }
+.aap-portfolio-freshness-segment:only-child { border-radius: 3px; }
+
 @media (max-width: 720px) {
   .aap-portfolio-filter-row {
     align-items: flex-start;
@@ -1785,18 +1831,27 @@ body.theme-dark .aap-portfolio-segmented .aap-portfolio-tab[aria-pressed="true"]
 
 .aap-portfolio-table {
   width: 100%;
-  min-width: 940px;
+  min-width: 1020px;
   border-collapse: collapse;
   table-layout: fixed;
   font-size: var(--aap-font-sm);
 }
 
-.aap-portfolio-table th:nth-child(1) { width: 34%; }
-.aap-portfolio-table th:nth-child(2) { width: 16%; }
+.aap-portfolio-table th:nth-child(1) { width: 30%; }
+.aap-portfolio-table th:nth-child(2) { width: 15%; }
 .aap-portfolio-table th:nth-child(3),
 .aap-portfolio-table th:nth-child(4),
 .aap-portfolio-table th:nth-child(5),
-.aap-portfolio-table th:nth-child(6) { width: 12.5%; }
+.aap-portfolio-table th:nth-child(6),
+.aap-portfolio-table th:nth-child(7) { width: 11%; }
+
+.aap-portfolio-updated .aap-portfolio-value {
+  white-space: nowrap;
+}
+
+.aap-portfolio-updated[title] {
+  cursor: help;
+}
 
 .aap-portfolio-table th,
 .aap-portfolio-table td {
