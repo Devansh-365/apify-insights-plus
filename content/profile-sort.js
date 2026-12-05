@@ -7,7 +7,16 @@
   const PAGE_SIZE = 1000;
   const CATALOG_CACHE_NAME = "profile-catalog";
   const CATALOG_TTL_MS = 15 * 60 * 1000;
-  const RANK_METRIC_KEYS = AAP_PROFILE_SORT.RANK_METRIC_KEYS || ["totalUsers", "monthlyUsers", "totalRuns", "monthlyRuns"];
+  // 30-day runs, bookmarks, and dates take one request per Actor (the Store
+  // list no longer has them), so they refresh far less often than the catalog.
+  const DETAILS_CACHE_NAME = "profile-actor-details";
+  const DETAILS_TTL_MS = 6 * 60 * 60 * 1000;
+  const DETAILS_RETRY_MS = 60 * 1000;
+  // An Actor missing any of these needs its own record fetched.
+  const DETAIL_FIELDS = ["monthlyRuns", "bookmarks", "createdAt", "modifiedAt"];
+  // Sorts and filters that wait for those records.
+  const DETAIL_SORT_KEYS = ["monthlyRuns", "bookmarks", "newest", "updated"];
+  const RANK_METRIC_KEYS = AAP_PROFILE_SORT.RANK_METRIC_KEYS || ["totalUsers", "monthlyUsers", "totalRuns"];
   const NATIVE_METRIC_LABELS = {
     totalUsers: ["total users"],
     monthlyUsers: ["monthly users", "monthly active users"],
@@ -46,8 +55,18 @@
     profileStatsLoadedAt: 0,
     profileUserStats: null,
     profileUserStatsPromise: null,
+    profileStatsActors: null,
+    actorDetails: null,
+    actorDetailsRouteKey: null,
+    actorDetailsLoadedAt: 0,
+    actorDetailsStatus: "idle",
+    actorDetailsMissing: 0,
+    actorDetailsPromise: null,
+    actorDetailsFailedAt: 0,
+    actorDetailsTag: null,
+    actorDetailsDone: 0,
+    actorDetailsTotal: 0,
     catalog: null,
-    catalogSortKey: null,
     loading: false,
     error: null,
     loadPromise: null,
@@ -196,13 +215,15 @@
     if (!state.profileStatsHost?.isConnected) return;
     const loading = state.profileStatsLoading;
     const error = state.profileStatsError;
+    const stats = state.profileStats;
+    // A sum of per-Actor details is only shown once every Actor has one.
     const runMetrics = [
-      ["totalRuns", "Total runs", state.profileStats?.totalRuns, "trend"],
-      ["monthlyRuns", "Monthly runs", state.profileStats?.monthlyRuns, "calendar"],
+      ["totalRuns", "Total runs", stats?.totalRuns, "trend"],
+      ["monthlyRuns", "Monthly runs", stats?.monthlyRunsComplete ? stats.monthlyRuns : null, "calendar", true],
     ];
     const communityMetrics = [
-      [null, "Reviews", state.profileStats?.totalReviews, "star"],
-      [null, "Bookmarks", state.profileStats?.totalBookmarks, "bookmark"],
+      [null, "Reviews", stats?.totalReviews, "star"],
+      [null, "Bookmarks", stats?.bookmarksComplete ? stats.totalBookmarks : null, "bookmark", true],
     ];
     const createHeading = (text, className) => {
       const heading = createElement("div", className, text);
@@ -216,20 +237,33 @@
         .filter(([metricKey]) => RANK_METRIC_KEYS.includes(metricKey)),
     );
     const takeRankSlot = (metricKey) => {
-      if (!metricKey) return null;
+      if (!RANK_METRIC_KEYS.includes(metricKey)) return null;
       const slot = reusableSlots.get(metricKey) || createElement("span", "aap-profile-benchmark-slot aap-profile-benchmark-slot-row");
       slot.classList.add("aap-profile-benchmark-slot", "aap-profile-benchmark-slot-row");
       slot.dataset.aapProfileBenchmarkTag = metricKey;
       reusableSlots.delete(metricKey);
       return slot;
     };
-    const createRows = (metrics, className) => metrics.map(([metricKey, label, value, icon]) => {
+    const createRows = (metrics, className) => metrics.map(([metricKey, label, value, icon, fromDetails]) => {
       const row = createElement("div", `aap-profile-run-metric ${className}`.trim());
       const iconElement = createElement("span", "aap-profile-run-metric-icon");
       iconElement.setAttribute("aria-hidden", "true");
       iconElement.appendChild(metricIcon(icon));
       // Saved numbers stay on screen while a fresh copy loads or if it fails.
-      const displayValue = state.profileStats ? formatCompact(value) : loading ? "Loading…" : error ? "Unavailable" : formatCompact(value);
+      let displayValue = state.profileStats ? formatCompact(value) : loading ? "Loading…" : error ? "Unavailable" : formatCompact(value);
+      let detailTitle = "";
+      if (fromDetails && state.profileStats && value == null && state.actorDetailsStatus !== "done") {
+        if (state.actorDetailsStatus === "failed") {
+          displayValue = "Unavailable";
+          const count = state.actorDetailsMissing;
+          detailTitle = count
+            ? `Couldn't load ${label.toLowerCase()} for ${count.toLocaleString()} ${count === 1 ? "Actor" : "Actors"}. Retrying in a minute.`
+            : `Couldn't load ${label.toLowerCase()}. Retrying in a minute.`;
+        } else {
+          displayValue = "Loading…";
+          detailTitle = `Counting ${label.toLowerCase()} across every Actor`;
+        }
+      }
       const text = createElement("span", "aap-profile-run-metric-text");
       text.append(
         createElement("strong", "aap-profile-run-metric-value", displayValue),
@@ -239,6 +273,7 @@
       const rankSlot = takeRankSlot(metricKey);
       if (rankSlot) row.appendChild(rankSlot);
       if (error) row.title = state.profileStats ? `Could not refresh: ${error}` : error;
+      if (detailTitle) row.title = detailTitle;
       return row;
     });
     const headingRow = createElement("div", "aap-profile-run-metric-heading-row");
@@ -265,6 +300,160 @@
     state.profileStatsLoadedAt = 0;
     state.profileUserStats = null;
     state.profileUserStatsPromise = null;
+    state.profileStatsActors = null;
+    resetActorDetails();
+  }
+
+  function resetActorDetails(routeKey = null) {
+    if (state.actorDetailsTag) AAP_API.cancel(state.actorDetailsTag);
+    state.actorDetails = null;
+    state.actorDetailsRouteKey = routeKey;
+    state.actorDetailsLoadedAt = 0;
+    state.actorDetailsStatus = "idle";
+    state.actorDetailsMissing = 0;
+    state.actorDetailsPromise = null;
+    state.actorDetailsFailedAt = 0;
+    state.actorDetailsTag = null;
+    state.actorDetailsDone = 0;
+    state.actorDetailsTotal = 0;
+  }
+
+  function withActorDetails(actors) {
+    return state.actorDetails ? AAP_PROFILE_SORT.applyActorDetails(actors, state.actorDetails) : actors;
+  }
+
+  function setProfileStatsActors(actors) {
+    state.profileStatsActors = actors;
+    const merged = withActorDetails(actors);
+    state.profileStats = {
+      ...AAP_PROFILE_SORT.aggregateActorStats(merged),
+      monthlyRunsComplete: AAP_PROFILE_SORT.hasMetricForAll(merged, "monthlyRuns"),
+      bookmarksComplete: AAP_PROFILE_SORT.hasMetricForAll(merged, "bookmarks"),
+    };
+  }
+
+  function detailsCacheScope(routeKey) {
+    // v2: adds created, modified, and last-run dates.
+    return `profile-details:v2:${routeKey}`;
+  }
+
+  function needsActorDetails() {
+    return DETAIL_SORT_KEYS.includes(state.sortKey) || DETAIL_SORT_KEYS.includes(state.filter?.key);
+  }
+
+  // "loading 120 of 479 Actors…" while per-Actor records load, else null.
+  function detailsLoadingNote() {
+    if (!state.actorDetailsPromise && state.actorDetailsStatus !== "loading") return null;
+    const { actorDetailsDone: done, actorDetailsTotal: total } = state;
+    return total ? `loading ${done.toLocaleString()} of ${total.toLocaleString()} Actors…` : "loading…";
+  }
+
+  // Newly arrived 30-day runs and bookmarks, wherever they show.
+  function applyArrivedDetails() {
+    if (state.profileStatsActors) setProfileStatsActors(state.profileStatsActors);
+    renderProfileStats();
+    if (!state.catalog) return;
+    state.catalog = withActorDetails(state.catalog);
+    if (!isCustomized() || !state.sortedList) return;
+    // Re-sorting moves cards; otherwise update the numbers in place so the
+    // list keeps its scroll position.
+    if (needsActorDetails()) renderSortedList();
+    else refreshDetailChips();
+  }
+
+  function refreshDetailChips() {
+    const byRef = new Map(state.catalog.map((actor) => [AAP_PROFILE_SORT.actorKey(actor), actor]));
+    for (const value of state.sortedList.querySelectorAll("[data-aap-detail]")) {
+      const actor = byRef.get(value.closest("[data-actor-ref]")?.dataset.actorRef);
+      if (!actor) continue;
+      value.textContent = detailDisplay(actor, value.dataset.aapDetail);
+      value.title = value.textContent;
+    }
+  }
+
+  // Apify's Store list stopped carrying 30-day runs, bookmarks, and dates, so
+  // each Actor's public detail is read instead: one request per Actor, in the
+  // background, cached for hours. Later calls fetch only Actors still missing.
+  function loadActorDetails(route, actors) {
+    if (state.actorDetailsRouteKey !== route.key) resetActorDetails(route.key);
+    if (state.actorDetailsPromise) return state.actorDetailsPromise;
+    if (state.actorDetailsStatus === "failed" && Date.now() - state.actorDetailsFailedAt < DETAILS_RETRY_MS) return null;
+    const list = (Array.isArray(actors) ? actors : []).filter((actor) => actor?.id && actor.username && actor.name);
+    // Only Actors the catalog lacks numbers for (all of them, today).
+    const needed = list.filter((actor) => DETAIL_FIELDS.some((key) => actor[key] == null));
+    const operation = (async () => {
+      if (!state.actorDetails) {
+        const persisted = await AAP_CACHE.getView(DETAILS_CACHE_NAME, DETAILS_TTL_MS, detailsCacheScope(route.key));
+        const saved = persisted.hit && persisted.data?.details && typeof persisted.data.details === "object" ? persisted.data.details : null;
+        if (state.actorDetailsRouteKey !== route.key) return;
+        if (saved) {
+          state.actorDetails = new Map(Object.entries(saved));
+          state.actorDetailsLoadedAt = Number(persisted.data.loadedAt) || persisted.updatedAt || 0;
+          applyArrivedDetails();
+        }
+      }
+      const known = state.actorDetails || new Map();
+      const stale = !state.actorDetails || Date.now() - state.actorDetailsLoadedAt >= DETAILS_TTL_MS;
+      const targets = needed.filter((actor) => stale || !known.has(actor.id));
+      if (!targets.length) {
+        state.actorDetailsStatus = "done";
+        renderProfileStats();
+        return;
+      }
+      state.actorDetailsStatus = "loading";
+      state.actorDetailsDone = 0;
+      state.actorDetailsTotal = targets.length;
+      renderProfileStats();
+      if (needsActorDetails()) updateControls();
+      const tag = `profile-details:${route.key}:${Date.now()}`;
+      state.actorDetailsTag = tag;
+      const responses = await AAP_API.pooled(
+        targets,
+        (actor, index, { priority }) => AAP_API.publicActorDetails(`${actor.username}/${actor.name}`, { priority, cacheMode: "no-store", tag }),
+        {
+          priority: "background",
+          onProgress: (done) => {
+            if (state.actorDetailsTag !== tag) return;
+            state.actorDetailsDone = done;
+            if (needsActorDetails() && (done % 10 === 0 || done === targets.length)) updateControls();
+          },
+        },
+      );
+      if (state.actorDetailsRouteKey !== route.key || state.actorDetailsTag !== tag) return;
+      state.actorDetailsTag = null;
+      // A failed refresh keeps the older number: stale beats nothing.
+      const next = new Map(known);
+      responses.forEach((response, index) => {
+        const stats = response ? AAP_PROFILE_SORT.actorDetailStats(response) : null;
+        if (stats) next.set(targets[index].id, stats);
+      });
+      const ids = new Set(list.map((actor) => actor.id));
+      for (const id of next.keys()) if (!ids.has(id)) next.delete(id);
+      if (stale) state.actorDetailsLoadedAt = Date.now();
+      state.actorDetails = next;
+      state.actorDetailsMissing = needed.filter((actor) => !next.has(actor.id)).length;
+      state.actorDetailsStatus = state.actorDetailsMissing ? "failed" : "done";
+      if (state.actorDetailsMissing) state.actorDetailsFailedAt = Date.now();
+      AAP_CACHE.setView(
+        DETAILS_CACHE_NAME,
+        { loadedAt: state.actorDetailsLoadedAt, details: Object.fromEntries(next) },
+        detailsCacheScope(route.key),
+      ).catch(() => {});
+      applyArrivedDetails();
+    })()
+      .catch(() => {
+        if (state.actorDetailsRouteKey !== route.key) return;
+        state.actorDetailsStatus = "failed";
+        state.actorDetailsFailedAt = Date.now();
+        renderProfileStats();
+      })
+      .finally(() => {
+        if (state.actorDetailsPromise !== operation) return;
+        state.actorDetailsPromise = null;
+        if (needsActorDetails()) updateControls();
+      });
+    state.actorDetailsPromise = operation;
+    return operation;
   }
 
   // The profile page embeds its exact user counts. A full page load has them
@@ -315,19 +504,22 @@
         if (!state.profileStats) {
           const saved = await savedCatalog(route);
           if (saved && state.profileStatsRouteKey === route.key) {
-            state.profileStats = AAP_PROFILE_SORT.aggregateActorStats(saved);
+            setProfileStatsActors(saved);
             renderProfileStats();
           }
         }
-        const actors = await fetchCatalog(route, "default", "background");
+        const actors = await fetchCatalog(route, "background");
         if (state.profileStatsRouteKey !== route.key) return;
-        state.profileStats = AAP_PROFILE_SORT.aggregateActorStats(actors);
+        setProfileStatsActors(actors);
+        loadActorDetails(route, actors);
         state.profileStatsLoadedAt = catalogCache.get(`${route.key}:default`)?.loadedAt ?? Date.now();
         // The same catalog counts the quick views.
         updateControls();
       } catch (error) {
         if (state.profileStatsRouteKey !== route.key) return;
         state.profileStatsError = AAPF.errorText(error, "Profile run statistics could not be loaded.");
+        // The saved catalog still gets its 30-day runs and bookmarks.
+        if (state.profileStatsActors) loadActorDetails(route, state.profileStatsActors);
       } finally {
         if (state.profileStatsRouteKey === route.key) {
           state.profileStatsLoading = false;
@@ -359,12 +551,13 @@
     state.profileStatsHost = host;
     const hasLegacyBenchmarkRegion = Boolean(host.querySelector("[data-aap-profile-benchmark-details]"));
     const hasRunRankSlots = RANK_METRIC_KEYS
-      .filter((metricKey) => metricKey === "totalRuns" || metricKey === "monthlyRuns")
+      .filter((metricKey) => metricKey === "totalRuns")
       .every((metricKey) => host.querySelector(`[data-aap-profile-benchmark-tag="${metricKey}"]`));
     if (hostCreated || hasLegacyBenchmarkRegion || !hasRunRankSlots) renderProfileStats();
     // Refresh while the profile stays open, once the shown catalog expires.
     const due = state.profileStatsLoadedAt && Date.now() - state.profileStatsLoadedAt >= CATALOG_TTL_MS;
     if (!state.profileStatsLoading && (due || (!state.profileStats && !state.profileStatsError))) loadProfileStats(route);
+    else if (state.actorDetailsStatus === "failed" && state.profileStatsActors) loadActorDetails(route, state.profileStatsActors);
   }
 
   function formatRelativeTime(value) {
@@ -385,20 +578,27 @@
     return `${Math.floor(months / 12)}y ago`;
   }
 
-  function formatCreatedAt(actor) {
-    if (actor?.createdAt) {
-      const date = new Date(actor.createdAt);
-      if (!Number.isNaN(date.getTime())) {
-        return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-      }
-    }
-    return actor?.index === 0 ? "Newest" : `#${(actor?.index ?? 0) + 1}`;
+  function formatDate(value) {
+    const date = new Date(value || "");
+    if (!value || Number.isNaN(date.getTime())) return "–";
+    return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  // The Store list has no last-run date: an Actor with runs shows "–" until
+  // its own record arrives.
+  function lastRunDisplay(actor) {
+    if (actor?.lastRunAt) return formatRelativeTime(actor.lastRunAt);
+    return actor?.runs === 0 ? "No runs yet" : "–";
+  }
+
+  // A chip value that per-Actor records fill in later (`data-aap-detail`).
+  function detailDisplay(actor, key) {
+    return key === "lastRunAt" ? lastRunDisplay(actor) : formatCompact(actor?.[key]);
   }
 
   function metricDisplay(actor, key) {
-    if (key === "newest") return formatCreatedAt(actor);
-    // The Store gives no update date, only the order: show the place in it.
-    if (key === "updated") return actor?.index === 0 ? "Latest" : `#${(actor?.index ?? 0) + 1}`;
+    if (key === "newest") return formatDate(actor?.createdAt);
+    if (key === "updated") return formatDate(actor?.modifiedAt);
     return formatCompact(metricValue(actor, key));
   }
 
@@ -442,10 +642,12 @@
     return `${AAP_PROFILE_SORT.filterOptionLabel(filter.key)} ${AAP_PROFILE_SORT.filterOperatorLabel(filter.operator)} ${formatCompact(filter.threshold)}`;
   }
 
-  function metricChip(label, value) {
+  // `detailKey` marks a number that per-Actor details fill in later.
+  function metricChip(label, value, detailKey = null) {
     const chip = createElement("span", "aap-profile-sort-card-chip");
     const valueElement = createElement("span", "aap-profile-sort-card-chip-value", value);
     valueElement.title = String(value);
+    if (detailKey) valueElement.dataset.aapDetail = detailKey;
     chip.append(createElement("span", "aap-profile-sort-card-chip-label", label));
     chip.append(valueElement);
     return chip;
@@ -495,7 +697,8 @@
     titleWrap.append(title, slug);
     header.appendChild(titleWrap);
     if (actor.notice && actor.notice !== "NONE") {
-      header.appendChild(createElement("span", "aap-profile-sort-card-notice", actor.notice));
+      const notice = actor.notice === "UNDER_MAINTENANCE" ? "Under maintenance" : actor.notice.replace(/_/g, " ").toLowerCase();
+      header.appendChild(createElement("span", "aap-profile-sort-card-notice", notice));
     }
     main.appendChild(header);
     const descriptionValue = actor.description || "No description";
@@ -505,11 +708,14 @@
 
     const summary = createElement("div", "aap-profile-sort-card-summary");
     summary.append(
-      metricChip(AAP_PROFILE_SORT.optionLabel(state.sortKey), metricDisplay(actor, state.sortKey)),
+      // "Default order 3" says nothing, so the default order shows runs.
+      state.sortKey === "default"
+        ? metricChip(AAP_PROFILE_SORT.optionLabel("runs"), metricDisplay(actor, "runs"))
+        : metricChip(AAP_PROFILE_SORT.optionLabel(state.sortKey), metricDisplay(actor, state.sortKey)),
       // A view shows the number that put the Actor in it.
       viewChip(actor) || metricChip("Pricing", pricingLabel(actor)),
       state.sortKey === "mau" ? metricChip("Users", formatCompact(actor.users)) : metricChip("MAU", formatCompact(actor.mau)),
-      metricChip("Last run", formatRelativeTime(actor.lastRunAt)),
+      metricChip("Last run", lastRunDisplay(actor), "lastRunAt"),
     );
     main.appendChild(summary);
     card.appendChild(main);
@@ -529,9 +735,9 @@
     const totals = createElement("span", "aap-profile-sort-card-totals");
     totals.append(
       metricChip("Runs", formatCompact(actor.runs)),
-      metricChip("30d runs", formatCompact(actor.monthlyRuns)),
+      metricChip("30d runs", formatCompact(actor.monthlyRuns), "monthlyRuns"),
       metricChip("Users", formatCompact(actor.users)),
-      metricChip("Bookmarks", formatCompact(actor.bookmarks)),
+      metricChip("Bookmarks", formatCompact(actor.bookmarks), "bookmarks"),
     );
     footer.appendChild(totals);
     card.appendChild(footer);
@@ -608,6 +814,7 @@
         state.view !== "all" ? view.description : null,
         share == null ? null : `Top 10 hold ${Math.round(share * 100)}% of monthly users`,
         state.filter ? filterDescription(state.filter) : null,
+        needsActorDetails() ? detailsLoadingNote() : null,
       ];
       setStatus(
         `${filteredActors().length.toLocaleString()} of ${state.catalog.length.toLocaleString()} Actors`,
@@ -619,7 +826,8 @@
     } else if (state.catalog) {
       const label = AAP_PROFILE_SORT.optionLabel(state.sortKey);
       const missing = state.catalog.filter((actor) => metricValue(actor, state.sortKey) == null).length;
-      const suffix = missing ? ` · ${missing} without data at the bottom` : "";
+      const loadingNote = needsActorDetails() ? detailsLoadingNote() : null;
+      const suffix = loadingNote ? ` · ${loadingNote}` : missing ? ` · ${missing} without data at the bottom` : "";
       setStatus(`${label} · ${state.catalog.length.toLocaleString()} Actors${suffix}`);
     }
   }
@@ -710,7 +918,6 @@
     retryButton.addEventListener("click", () => {
       state.error = null;
       state.catalog = null;
-      state.catalogSortKey = null;
       requestView(true);
     });
 
@@ -888,9 +1095,9 @@
     appendRenderChunk(items, root, token);
   }
 
-  function catalogCacheScope(routeKey, catalogSortKey) {
+  function catalogCacheScope(routeKey) {
     // v2: Actors carry 7- and 90-day user counts.
-    return `profile:v2:${routeKey}:${catalogSortKey}`;
+    return `profile:v2:${routeKey}:default`;
   }
 
   // The last saved catalog at any age, for painting before a refresh.
@@ -898,17 +1105,16 @@
     const cached = catalogCache.get(`${route.key}:default`);
     if (cached) return cached.actors;
     try {
-      const persisted = await AAP_CACHE.getView(CATALOG_CACHE_NAME, CATALOG_TTL_MS, catalogCacheScope(route.key, "default"));
+      const persisted = await AAP_CACHE.getView(CATALOG_CACHE_NAME, CATALOG_TTL_MS, catalogCacheScope(route.key));
       return persisted.hit && Array.isArray(persisted.data?.actors) ? persisted.data.actors : null;
     } catch {
       return null;
     }
   }
 
-  async function fetchCatalog(route, catalogSortKey = "default", priority = "background", force = false, onProgress) {
-    const normalizedSortKey = AAP_PROFILE_SORT.catalogOrder(catalogSortKey);
-    const cacheKey = `${route.key}:${normalizedSortKey}`;
-    const cacheScope = catalogCacheScope(route.key, normalizedSortKey);
+  async function fetchCatalog(route, priority = "background", force = false, onProgress) {
+    const cacheKey = `${route.key}:default`;
+    const cacheScope = catalogCacheScope(route.key);
     const cached = catalogCache.get(cacheKey);
     if (!force && cached && Date.now() - cached.loadedAt < CATALOG_TTL_MS) return cached.actors;
     const existing = catalogFetches.get(cacheKey);
@@ -941,7 +1147,6 @@
           const response = await AAP_API.publicActorStore(route.username, {
             limit: PAGE_SIZE,
             offset,
-            sortBy: AAP_PROFILE_SORT.storeSortFor(normalizedSortKey),
             priority,
             cacheMode: "no-store",
           });
@@ -977,10 +1182,8 @@
     state.loading = true;
     state.error = null;
     updateControls();
-    const catalogSortKey = AAP_PROFILE_SORT.catalogOrder(state.sortKey);
     const operation = fetchCatalog(
       route,
-      catalogSortKey,
       "foreground",
       force,
       (loaded) => setStatus(`Loading Actor metrics… ${loaded.toLocaleString()} loaded`),
@@ -990,9 +1193,9 @@
     try {
       const actors = await operation;
       if (requestId !== state.requestId || state.routeKey !== route.key) return;
-      state.catalog = actors;
-      state.catalogSortKey = catalogSortKey;
+      state.catalog = withActorDetails(actors);
       if (isCustomized()) renderSortedList();
+      if (needsActorDetails()) loadActorDetails(route, actors);
     } catch (error) {
       if (requestId !== state.requestId || state.routeKey !== route.key) return;
       state.error = AAPF.errorText(error, "Actor metrics could not be loaded.");
@@ -1009,13 +1212,12 @@
   function requestView(force = false) {
     const route = profileRoute();
     if (!route || !isCustomized()) return;
-    // Metric sorts work on any catalog; Store-ordered sorts and the default
-    // order (a filter alone) need the catalog in that order.
-    const wanted = AAP_PROFILE_SORT.catalogOrder(state.sortKey);
-    const needsCatalog = (wanted !== "default" || state.sortKey === "default") && state.catalogSortKey !== wanted;
-    if (state.catalog && !force && !needsCatalog) {
+    if (state.catalog && !force) {
       renderSortedList();
       updateControls();
+      // Sorting by a value only each Actor's record has starts loading them,
+      // even if the profile stats have not.
+      if (needsActorDetails()) loadActorDetails(route, state.catalog);
       return;
     }
     loadCatalog(route, force);
@@ -1051,7 +1253,6 @@
       state.retryButton = null;
       state.sortedList = null;
       state.catalog = null;
-      state.catalogSortKey = null;
       state.loading = false;
       state.error = null;
       state.loadPromise = null;
@@ -1068,7 +1269,7 @@
       const host = createControls();
       surface.heading.insertAdjacentElement("afterend", host);
       // Counts the quick views; shares the profile stats' cached request.
-      fetchCatalog(route, "default", "background").then(() => updateControls()).catch(() => {});
+      fetchCatalog(route, "background").then(() => updateControls()).catch(() => {});
     }
     if (isCustomized() && state.catalog && (!state.sortedList || !state.sortedList.isConnected)) {
       renderSortedList();
@@ -1103,7 +1304,6 @@
     state.retryButton = null;
     state.sortedList = null;
     state.catalog = null;
-    state.catalogSortKey = null;
     state.loading = false;
     state.error = null;
     state.loadPromise = null;

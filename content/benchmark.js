@@ -13,12 +13,7 @@
   const SCAN_PAGE_INTERVAL_MS = 1_100;
   const MAX_SNAPSHOT_AGE_MS = 48 * 60 * 60 * 1000;
   const SCAN_SORTS = ["relevance", "popularity", "newest", "lastUpdate"];
-  const RANK_METRIC_KEYS = AAP_PROFILE_SORT.RANK_METRIC_KEYS || [
-    "totalUsers",
-    "monthlyUsers",
-    "totalRuns",
-    "monthlyRuns",
-  ];
+  const RANK_METRIC_KEYS = AAP_PROFILE_SORT.RANK_METRIC_KEYS || ["totalUsers", "monthlyUsers", "totalRuns"];
   const state = {
     routeKey: null,
     username: null,

@@ -208,4 +208,31 @@ for (const metricKey of ["totalUsers", "monthlyUsers", "totalRuns", "monthlyRuns
   assert.ok(benchmark.rankForBuilder(completeSnapshot.builders, "builder-complete", metricKey).row, `${metricKey} should produce a rank`);
 }
 
+// Since November 2026 the Store list omits 30-day runs for every Actor: a
+// builder with none reported is unknown, not ranked at zero.
+const storeOnlyBuilders = benchmark.aggregateActors(profile.normalizeStoreResponse({ data: { items: [
+  { id: "late-1", username: "builder-late", stats: { totalRuns: 4, totalUsers: 2, totalUsers30Days: 1 } },
+  { id: "late-2", username: "builder-late", stats: { totalRuns: 6, totalUsers: 1, totalUsers30Days: 1 } },
+] } })).builders;
+assert.equal(storeOnlyBuilders[0].missing.monthlyRuns, 2, "a missing field is counted, not read as 0");
+const lateCohort = [...completeSnapshot.builders, ...storeOnlyBuilders];
+const lateMonthly = benchmark.rankForBuilder(lateCohort, "builder-late", "monthlyRuns");
+assert.equal(lateMonthly.row, null);
+assert.equal(lateMonthly.targetMissing, true);
+assert.equal(lateMonthly.cohortSize, 1, "the builder is left out, not ranked last");
+const lateTag = benchmark.buildTagModel({ status: "complete", metricKey: "monthlyRuns", result: lateMonthly, snapshot: completeSnapshot, compact: true });
+assert.equal(lateTag.state, "unavailable");
+assert.equal(lateTag.label, "—");
+assert.match(lateTag.ariaLabel, /no longer includes 30-day runs/);
+assert.ok(benchmark.rankForBuilder(lateCohort, "builder-late", "totalRuns").row, "other metrics still rank");
+const emptyMonthly = benchmark.rankForBuilder(storeOnlyBuilders, "builder-late", "monthlyRuns");
+assert.equal(emptyMonthly.cohortSize, 0);
+assert.equal(benchmark.buildTagModel({ status: "complete", metricKey: "monthlyRuns", result: emptyMonthly, snapshot: completeSnapshot }).state, "unavailable");
+// Some Actors reporting it still means the rest had no public runs.
+const partial = benchmark.aggregateActors([
+  { id: "p-1", username: "builder-partial", monthlyRuns: 5 },
+  { id: "p-2", username: "builder-partial", monthlyRuns: null },
+]).builders;
+assert.equal(benchmark.rankForBuilder(partial, "builder-partial", "monthlyRuns").row.value, 5);
+
 console.log("Builder Benchmark aggregation and ranking tests passed");

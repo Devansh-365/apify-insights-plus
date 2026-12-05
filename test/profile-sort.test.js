@@ -6,7 +6,8 @@ const context = { self: {} };
 vm.runInNewContext(fs.readFileSync("lib/profile-sort.js", "utf8"), context);
 const helpers = context.self.AAP_PROFILE_SORT;
 
-assert.deepEqual(Array.from(helpers.RANK_METRIC_KEYS), ["totalUsers", "monthlyUsers", "totalRuns", "monthlyRuns"]);
+// No monthly-runs rank: the shared benchmark has no 30-day runs since Nov 2026.
+assert.deepEqual(Array.from(helpers.RANK_METRIC_KEYS), ["totalUsers", "monthlyUsers", "totalRuns"]);
 
 assert.equal(helpers.profileRoute("/builder-name").key, "builder-name");
 assert.equal(helpers.profileRoute("/builder-name").username, "builder-name");
@@ -106,29 +107,22 @@ assert.deepEqual(Array.from(helpers.sortActors(actors, "default"), (actor) => ac
   "actor-c",
   "actor-d",
 ]);
-assert.deepEqual(Array.from(helpers.sortActors(actors, "newest"), (actor) => actor.name), [
-  "actor-a",
-  "actor-b",
-  "actor-c",
-  "actor-d",
-]);
-assert.deepEqual(Array.from(helpers.sortActors(actors, "newest", "asc"), (actor) => actor.name), [
-  "actor-d",
-  "actor-c",
-  "actor-b",
-  "actor-a",
-]);
-
-// "Recently updated" keeps the Store's lastUpdate order (the catalog index),
-// fetched as its own catalog.
-assert.deepEqual(Array.from(helpers.sortActors(actors, "updated"), (actor) => actor.name), ["actor-a", "actor-b", "actor-c", "actor-d"]);
-assert.deepEqual(Array.from(helpers.sortActors(actors, "updated", "asc"), (actor) => actor.name), ["actor-d", "actor-c", "actor-b", "actor-a"]);
+// The Store list has no dates and ignores sortBy (Nov 2026), so the date
+// sorts use each Actor's own record. The Store's order is not a date order.
+assert.equal(helpers.metricValue(actors[0], "newest"), null, "no date is unknown, not the Store position");
+assert.equal(helpers.metricValue(actors[0], "updated"), null);
+assert.equal(helpers.SORT_OPTIONS.filter((option) => option.storeSort).length, 0, "no sort relies on the Store's sortBy");
+const dated = helpers.applyActorDetails(actors, {
+  "actor-a": { createdAt: "2026-01-05T00:00:00.000Z", modifiedAt: "2026-11-01T00:00:00.000Z", lastRunAt: "2026-12-01T10:00:00.000Z" },
+  "actor-b": { createdAt: "2026-03-01T00:00:00.000Z", modifiedAt: "2026-10-01T00:00:00.000Z" },
+  "actor-c": { createdAt: "2025-12-01T00:00:00.000Z", modifiedAt: "2026-12-01T00:00:00.000Z" },
+});
+assert.equal(dated[0].lastRunAt, "2026-12-01T10:00:00.000Z");
+assert.deepEqual(Array.from(helpers.sortActors(dated, "newest"), (actor) => actor.name), ["actor-b", "actor-a", "actor-c", "actor-d"]);
+assert.deepEqual(Array.from(helpers.sortActors(dated, "newest", "asc"), (actor) => actor.name), ["actor-c", "actor-a", "actor-b", "actor-d"]);
+assert.deepEqual(Array.from(helpers.sortActors(dated, "updated"), (actor) => actor.name), ["actor-c", "actor-a", "actor-b", "actor-d"]);
+assert.deepEqual(Array.from(helpers.sortActors(dated, "updated", "asc"), (actor) => actor.name), ["actor-b", "actor-a", "actor-c", "actor-d"]);
 assert.equal(helpers.optionLabel("updated"), "Recently updated");
-assert.equal(helpers.catalogOrder("updated"), "updated");
-assert.equal(helpers.catalogOrder("newest"), "newest");
-assert.equal(helpers.catalogOrder("runs"), "default");
-assert.equal(helpers.storeSortFor("updated"), "lastUpdate");
-assert.equal(helpers.storeSortFor("default"), undefined);
 assert.deepEqual(Array.from(helpers.orderLabels("updated")), ["Latest update first", "Oldest update first"]);
 assert.equal(helpers.orderLabels("runs"), null);
 
@@ -184,5 +178,57 @@ assert.deepEqual(
   { totalUsers: 6553, monthlyUsers: null },
   "a missing monthly count leaves Apify's rounded value",
 );
+
+// Since November 2026 the Store list has neither 30-day runs nor bookmarks.
+const storeOnly = helpers.normalizeStoreResponse({ data: { items: [
+  { id: "s1", name: "s1", username: "builder", stats: { totalRuns: 10, totalUsers: 2 } },
+  { id: "s2", name: "s2", username: "builder", stats: { totalRuns: 5, totalUsers: 1 } },
+] } });
+const storeOnlyStats = helpers.aggregateActorStats(storeOnly);
+assert.equal(storeOnlyStats.totalRuns, 15);
+assert.equal(storeOnlyStats.monthlyRuns, null, "unknown 30-day runs never add up to 0");
+assert.equal(storeOnlyStats.totalBookmarks, null, "unknown bookmarks never add up to 0");
+assert.equal(helpers.hasMetricForAll(storeOnly, "monthlyRuns"), false);
+assert.equal(helpers.hasMetricForAll([], "monthlyRuns"), false);
+
+// Each Actor's public detail still carries them, and its dates.
+assert.deepEqual(
+  { ...helpers.actorDetailStats({
+    data: {
+      createdAt: "2026-06-10T06:03:37.607Z",
+      modifiedAt: "2026-12-03T09:28:24.071Z",
+      stats: { publicActorRunStats30Days: { SUCCEEDED: 27, TOTAL: 30 }, bookmarkCount: 4, lastRunStartedAt: "2026-12-04T15:03:19.017Z" },
+    },
+  }) },
+  {
+    monthlyRuns: 30,
+    bookmarks: 4,
+    createdAt: "2026-06-10T06:03:37.607Z",
+    modifiedAt: "2026-12-03T09:28:24.071Z",
+    lastRunAt: "2026-12-04T15:03:19.017Z",
+  },
+);
+assert.deepEqual(
+  { ...helpers.actorDetailStats({ data: { stats: { publicActorRunStats30Days: { SUCCEEDED: 2, FAILED: 1 }, bookmarkCount: 0 } } }) },
+  { monthlyRuns: 3, bookmarks: 0, createdAt: null, modifiedAt: null, lastRunAt: null },
+  "statuses add up when TOTAL is missing",
+);
+assert.deepEqual(
+  { ...helpers.actorDetailStats({ data: { stats: { bookmarkCount: 1 } } }) },
+  { monthlyRuns: 0, bookmarks: 1, createdAt: null, modifiedAt: null, lastRunAt: null },
+  "Apify omits the 30-day block when nothing ran",
+);
+assert.equal(helpers.actorDetailStats({ data: {} }), null);
+
+const detailed = helpers.applyActorDetails(storeOnly, new Map([["s1", { monthlyRuns: 4, bookmarks: 1 }]]));
+assert.equal(detailed[0].monthlyRuns, 4);
+assert.equal(detailed[0].bookmarks, 1);
+assert.equal(detailed[1], storeOnly[1], "Actors without details stay as they were");
+assert.equal(helpers.hasMetricForAll(detailed, "monthlyRuns"), false, "a sum waits for every Actor");
+const allDetailed = helpers.applyActorDetails(detailed, { s2: { monthlyRuns: 0, bookmarks: 2 } });
+assert.equal(helpers.hasMetricForAll(allDetailed, "monthlyRuns"), true);
+assert.equal(helpers.aggregateActorStats(allDetailed).monthlyRuns, 4);
+assert.equal(helpers.aggregateActorStats(allDetailed).totalBookmarks, 3);
+assert.equal(helpers.applyActorDetails(actors, { "actor-a": { monthlyRuns: 99 } })[0].monthlyRuns, 7, "the catalog's own value wins");
 
 console.log("Profile Actor sorting tests passed");
