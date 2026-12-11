@@ -2116,76 +2116,122 @@ th[aria-sort="descending"] .aap-portfolio-sort {
   vertical-align: middle !important;
 }
 
-/* Pricing history disclosure */
-.aap-portfolio-pricing-btn {
+/* Pricing history disclosure: a quiet toggle on the Actor's line, and a
+   panel aligned with the Actor's name so it reads as part of that row. */
+.aap-portfolio-pricing-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 4px;
-  padding: 2px 6px;
-  font-size: var(--aap-font-xs);
-  color: var(--aap-text-subtle);
+  gap: 6px;
+  margin: 6px 0 0 42px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--aap-radius-sm);
   background: none;
-  border: 1px solid var(--aap-border);
-  border-radius: 4px;
+  color: var(--aap-text-subtle);
+  font: inherit;
+  font-size: var(--aap-font-xs);
+  line-height: 16px;
   cursor: pointer;
-  line-height: 16px;
 }
 
-.aap-portfolio-pricing-btn:hover {
+.aap-portfolio-pricing-toggle::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 140ms ease;
+}
+
+.aap-portfolio-pricing-toggle[aria-expanded="true"]::after {
+  transform: translateY(1px) rotate(-135deg);
+}
+
+.aap-portfolio-pricing-toggle:hover,
+.aap-portfolio-pricing-toggle[aria-expanded="true"] {
   color: var(--aap-text);
-  border-color: var(--aap-text-subtle);
 }
 
-.aap-portfolio-pricing-btn[aria-expanded="true"] {
-  color: var(--aap-accent);
-  border-color: var(--aap-accent);
+.aap-portfolio-pricing-toggle:focus-visible,
+.aap-portfolio-pricing-retry:focus-visible {
+  outline: 2px solid var(--aap-focus);
+  outline-offset: 2px;
 }
 
-.aap-portfolio-pricing-note {
-  display: block;
-  margin-top: 3px;
-  font-size: var(--aap-font-xs);
-  color: var(--aap-text-subtle);
-  line-height: 16px;
+.aap-portfolio-table tr.aap-portfolio-row-open > td {
+  border-bottom: 0;
 }
 
-.aap-portfolio-pricing-row > td {
-  padding: 0 !important;
-  background: var(--aap-bg-muted);
+.aap-portfolio-table tbody tr.aap-portfolio-pricing-row:hover {
+  background: transparent;
 }
 
-.aap-portfolio-pricing-history {
-  padding: 12px 16px !important;
-  border-top: none !important;
-}
-
-.aap-portfolio-pricing-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--aap-font-xs);
-  margin-bottom: 10px;
-}
-
-.aap-portfolio-pricing-table th,
-.aap-portfolio-pricing-table td {
-  padding: 4px 8px;
+.aap-portfolio-table td.aap-portfolio-pricing-history {
+  padding: 2px 12px 16px 54px;
   text-align: left;
-  border-bottom: 1px solid var(--aap-border);
-}
-
-.aap-portfolio-pricing-table thead th {
-  color: var(--aap-text-subtle);
-  font-weight: 500;
 }
 
 .aap-portfolio-pricing-readout {
-  padding: 8px 10px;
-  background: var(--aap-bg);
-  border: 1px solid var(--aap-border);
-  border-radius: 6px;
+  max-width: 720px;
+  margin-bottom: 10px;
+  font-size: var(--aap-font-sm);
+  line-height: 18px;
+}
+
+.aap-portfolio-pricing-readout strong {
+  display: block;
+  color: var(--aap-text);
+  font-weight: 500;
+}
+
+.aap-portfolio-pricing-readout small {
+  display: block;
+  color: var(--aap-text-subtle);
   font-size: var(--aap-font-xs);
-  line-height: 20px;
+  line-height: 16px;
+}
+
+.aap-portfolio-pricing-retry {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aap-accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.aap-portfolio-pricing-list {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  gap: 6px 20px;
+  max-width: 720px;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--aap-separator);
+  list-style: none;
+  font-size: var(--aap-font-xs);
+  line-height: 16px;
+}
+
+.aap-portfolio-pricing-list li {
+  display: contents;
+}
+
+.aap-portfolio-pricing-date {
+  color: var(--aap-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.aap-portfolio-pricing-kind {
+  color: var(--aap-text);
+}
+
+.aap-portfolio-pricing-detail {
+  overflow: hidden;
+  color: var(--aap-text-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .aap-portfolio-footer {

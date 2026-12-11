@@ -1008,27 +1008,20 @@
     if (row.change && analysis.changes) {
       actor.appendChild(createElement("span", "aap-portfolio-change", changeText(row, analysis.changes.since)));
     }
-    // Pricing history disclosure button (only when pricingInfos is loaded).
-    const pricingInfos = builds.byId?.get?.(row.id)?.pricingInfos;
-    if (pricingInfos?.length) {
+    const pricingChanges = listedPricingChanges(row.id).filter((change) => !isInitialPricing(change));
+    if (pricingChanges.length) {
       const isOpen = openPricingDisclosures.has(row.id);
-      const pricingBtn = createElement("button", "aap-portfolio-pricing-btn", "Pricing history");
-      pricingBtn.type = "button";
-      pricingBtn.dataset.pricingId = row.id;
-      pricingBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-      actor.appendChild(pricingBtn);
-      // Row note when guard passes (kind from readoutChange, metrics from readout).
-      const impactState = priceImpactData.get(row.id);
-      if (impactState?.status === "loaded" && impactState.readout?.status === "ok") {
-        const { readout, readoutChange } = impactState;
-        const pctStr = (r) => `${Math.round(Math.abs(r * 100))}%`;
-        const revenueText = `revenue/day ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} since`;
-        let note = readoutChange.ratio != null
-          ? `Price ${readoutChange.kind === "price-down" ? "↓" : "↑"}${pctStr(readoutChange.ratio)} on ${dayLabel(readoutChange.startedAt)} · ${revenueText}`
-          : `Switched to ${pricingModelName(readoutChange.afterModel)} on ${dayLabel(readoutChange.startedAt)} · ${revenueText}`;
-        if (readout.control != null) note += ` (other Actors ${readout.control.change >= 0 ? "+" : ""}${Math.round(readout.control.change * 100)}%)`;
-        actor.appendChild(createElement("span", "aap-portfolio-pricing-note", note));
-      }
+      if (isOpen) tr.classList.add("aap-portfolio-row-open");
+      const toggle = createElement(
+        "button",
+        "aap-portfolio-pricing-toggle",
+        `${pricingChanges.length} price change${pricingChanges.length === 1 ? "" : "s"}`,
+      );
+      toggle.type = "button";
+      toggle.dataset.pricingId = row.id;
+      toggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      toggle.setAttribute("aria-controls", pricingPanelId(row.id));
+      actor.appendChild(toggle);
     }
 
     const revenue = createElement("td", "aap-portfolio-revenue");
@@ -1112,7 +1105,9 @@
   // One line saying what changed, in the same per-1K terms as the row meta.
   function pricingChangeDetail(change) {
     if (change.priceBefore && change.priceAfter) {
-      return `${perThousand(change.priceBefore)} → ${perThousand(change.priceAfter)}`;
+      return change.priceBefore.unit === change.priceAfter.unit
+        ? `${money(change.priceBefore.priceUsd * 1000)} → ${perThousand(change.priceAfter)}`
+        : `${perThousand(change.priceBefore)} → ${perThousand(change.priceAfter)}`;
     }
     if (change.kind === "model-change") {
       const after = pricingModelName(change.afterModel);
@@ -1128,85 +1123,96 @@
     return price || "";
   }
 
-  function renderPricingHistoryRow(row, impactState) {
-    const tr = document.createElement("tr");
-    tr.className = "aap-portfolio-pricing-row";
-    const td = document.createElement("td");
-    td.colSpan = COLUMNS.length;
-    td.className = "aap-portfolio-pricing-history";
+  const isInitialPricing = (change) => change.kind === "model-change" && change.beforeModel == null;
+  const pricingPanelId = (actorId) => `aap-pricing-${actorId}`;
 
-    if (!impactState || impactState.status === "failed") {
-      const msg = createElement("span", "aap-portfolio-pricing-note", impactState ? "Failed to load pricing history." : "Loading…");
-      if (impactState?.status === "failed") {
-        const retry = createElement("button", "aap-portfolio-pricing-btn", "Retry");
-        retry.type = "button";
-        retry.dataset.pricingId = row.id;
-        retry.dataset.pricingRetry = "1";
-        td.append(msg, document.createTextNode(" "), retry);
-      } else {
-        td.appendChild(msg);
-      }
-      tr.appendChild(td);
-      return tr;
+  // Changes a user could notice, oldest first. Margin-only edits change nothing
+  // users see, so they aren't listed or counted.
+  function listedPricingChanges(actorId) {
+    const pricingInfos = builds.byId?.get?.(actorId)?.pricingInfos;
+    if (!PRICE_IMPACT_MODEL || !pricingInfos?.length) return [];
+    return PRICE_IMPACT_MODEL.classifyAll(pricingInfos).filter((change) => change.kind !== "margin-only");
+  }
+
+  function pricingChangeName(change) {
+    const size = change.ratio != null ? ` of ${Math.round(Math.abs(change.ratio) * 100)}%` : "";
+    if (change.kind === "price-up") return `Price rise${size}`;
+    if (change.kind === "price-down") return `Price cut${size}`;
+    return `Switch to ${pricingModelName(change.afterModel)}`;
+  }
+
+  // The answer first: what revenue did after the latest comparable change.
+  function renderPricingReadout(row, impactState) {
+    const box = createElement("div", "aap-portfolio-pricing-readout");
+    box.setAttribute("aria-live", "polite");
+    if (!impactState) {
+      box.appendChild(createElement("small", null, "Loading revenue around the latest price change…"));
+      return box;
     }
-
-    const changes = impactState.changes || [];
-    if (changes.length) {
-      const table = createElement("table", "aap-portfolio-pricing-table");
-      const thead = document.createElement("thead");
-      const headRow = document.createElement("tr");
-      ["Date", "Change", "Detail"].forEach((h) => {
-        const th = document.createElement("th");
-        th.textContent = h;
-        headRow.appendChild(th);
-      });
-      thead.appendChild(headRow);
-      table.appendChild(thead);
-      const tbody = document.createElement("tbody");
-      for (const c of changes) {
-        const cr = document.createElement("tr");
-        const dateCell = document.createElement("td");
-        dateCell.textContent = c.startedAt ? dayLabel(c.startedAt) : "–";
-        const kindCell = document.createElement("td");
-        kindCell.textContent = c.label || c.kind || "–";
-        const detailCell = document.createElement("td");
-        detailCell.textContent = pricingChangeDetail(c);
-        cr.append(dateCell, kindCell, detailCell);
-        tbody.appendChild(cr);
-      }
-      table.appendChild(tbody);
-      td.appendChild(table);
+    if (impactState.status === "failed") {
+      box.appendChild(createElement("small", null, "Couldn't load revenue around the change. "));
+      const retry = createElement("button", "aap-portfolio-pricing-retry", "Retry");
+      retry.type = "button";
+      retry.dataset.pricingId = row.id;
+      retry.dataset.pricingRetry = "1";
+      box.lastChild.appendChild(retry);
+      return box;
     }
-
-    // Readout card for the latest real change.
+    const change = impactState.readoutChange;
     const readout = impactState.readout;
-    if (readout) {
-      const card = createElement("div", "aap-portfolio-pricing-readout");
-      if (readout.status === "ok") {
-        const pctStr = (r) => `${r >= 0 ? "+" : ""}${Math.round(r * 100)}%`;
-        card.appendChild(createElement("strong", null, `Revenue/day: ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} (${pctStr(readout.revChange)})`));
-        const details = [`${Math.round(readout.beforeRunsPerDay)} → ${Math.round(readout.afterRunsPerDay)} runs/day`];
-        const userBefore = readout.beforePayingUsers ?? readout.beforeFreeUsers;
-        const userAfter = readout.afterPayingUsers ?? readout.afterFreeUsers;
-        const userLabel = readout.beforePayingUsers != null ? "paying users/day" : "users/day";
-        if (userBefore != null) details.push(`${userBefore?.toFixed(1)} → ${userAfter?.toFixed(1)} ${userLabel}`);
-        if (readout.revPerPayingBefore != null) details.push(`${money(readout.revPerPayingBefore)} → ${money(readout.revPerPayingAfter)} revenue/user`);
-        if (readout.control != null) details.push(`other Actors: ${pctStr(readout.control.change)}`);
-        card.appendChild(createElement("span", "aap-portfolio-pricing-note", details.join(" · ")));
-      } else if (readout.status === "too-soon") {
-        card.appendChild(createElement("span", "aap-portfolio-pricing-note", "Less than 7 days since this change — check back later."));
-      } else if (readout.status === "below-guard") {
-        card.appendChild(createElement("span", "aap-portfolio-pricing-note", "Too little activity to compare."));
-      } else if (readout.status === "no-data") {
-        card.appendChild(createElement("span", "aap-portfolio-pricing-note", "No readout available for this change."));
-      }
-      td.appendChild(card);
-    } else if (impactState.status === "no-change") {
-      td.appendChild(createElement("span", "aap-portfolio-pricing-note", changes.length
-        ? "No price rise, cut or model change to compare yet. Readouts cover those, not paid-plan or event edits."
-        : "No price changes recorded."));
+    if (!change || !readout) {
+      box.appendChild(createElement("small", null, "Revenue before and after is compared for price rises, cuts and model switches. None of these changes is one."));
+      return box;
     }
+    const heading = `${pricingChangeName(change)} on ${dayLabel(change.startedAt)}`;
+    if (readout.status === "ok") {
+      const signed = (ratio) => `${ratio >= 0 ? "+" : "−"}${Math.round(Math.abs(ratio) * 100)}%`;
+      box.appendChild(createElement(
+        "strong",
+        null,
+        `${heading}: revenue/day ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} (${signed(readout.revChange)})`,
+      ));
+      const details = [`${Math.round(readout.beforeRunsPerDay)} → ${Math.round(readout.afterRunsPerDay)} runs/day`];
+      const usersBefore = readout.beforePayingUsers ?? readout.beforeFreeUsers;
+      const usersAfter = readout.afterPayingUsers ?? readout.afterFreeUsers;
+      if (usersBefore != null && usersAfter != null) {
+        details.push(`${usersBefore.toFixed(1)} → ${usersAfter.toFixed(1)} ${readout.beforePayingUsers != null ? "paying users/day" : "users/day"}`);
+      }
+      if (readout.revPerPayingBefore != null && readout.revPerPayingAfter != null) {
+        details.push(`${money(readout.revPerPayingBefore)} → ${money(readout.revPerPayingAfter)} per paying user`);
+      }
+      if (readout.control != null) details.push(`your other Actors ${signed(readout.control.change)}`);
+      details.push(`${readout.n} days before vs ${readout.n} days after`);
+      box.appendChild(createElement("small", null, details.join(" · ")));
+      return box;
+    }
+    const reason = {
+      "too-soon": "revenue is compared once 7 full days have passed.",
+      "below-guard": "too few runs or too little revenue to compare.",
+      "no-data": "no daily revenue for that period.",
+    }[readout.status] || "no comparison available.";
+    box.appendChild(createElement("small", null, `${heading}: ${reason}`));
+    return box;
+  }
 
+  function renderPricingHistoryRow(row, impactState) {
+    const tr = createElement("tr", "aap-portfolio-pricing-row");
+    const td = createElement("td", "aap-portfolio-pricing-history");
+    td.colSpan = COLUMNS.length;
+    td.id = pricingPanelId(row.id);
+    td.appendChild(renderPricingReadout(row, impactState));
+    const list = createElement("ol", "aap-portfolio-pricing-list");
+    list.setAttribute("aria-label", "Price changes, newest first");
+    for (const change of listedPricingChanges(row.id).reverse()) {
+      const item = document.createElement("li");
+      const date = createElement("time", "aap-portfolio-pricing-date", dayLabel(change.startedAt) || "–");
+      if (change.startedAt) date.dateTime = change.startedAt.slice(0, 10);
+      const detail = createElement("span", "aap-portfolio-pricing-detail", pricingChangeDetail(change));
+      detail.title = detail.textContent;
+      item.append(date, createElement("span", "aap-portfolio-pricing-kind", change.label || change.kind), detail);
+      list.appendChild(item);
+    }
+    td.appendChild(list);
     tr.appendChild(td);
     return tr;
   }
