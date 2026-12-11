@@ -282,13 +282,97 @@
     });
     const headingRow = createElement("div", "aap-profile-run-metric-heading-row");
     headingRow.append(createHeading("Run activity", "aap-profile-run-metric-heading"));
+
+    // Catalogue group: concentration (from mau, always available), plus
+    // launch rhythm and freshness (from createdAt, needs actor details).
+    const catalogue = stats?.catalogue;
+    const catTotal = catalogue?.totalActors ?? 0;
+    // Text shown for all catalogue rows before profileStats has loaded.
+    const catPending = !stats ? (loading ? "Loading…" : error ? "Unavailable" : "–") : null;
+    const catDetailStatus = state.actorDetailsStatus;
+    // Official count of actor detail fetches that completely failed.
+    const catMissing = state.actorDetailsMissing || 0;
+
+    // Builds one row in the same DOM shape as createRows entries.
+    const buildCatalogRow = (label, iconName, text, title) => {
+      const row = createElement("div", "aap-profile-run-metric aap-profile-community-metric");
+      const iconEl = createElement("span", "aap-profile-run-metric-icon");
+      iconEl.setAttribute("aria-hidden", "true");
+      iconEl.appendChild(metricIcon(iconName));
+      const textEl = createElement("span", "aap-profile-run-metric-text");
+      textEl.append(
+        createElement("strong", "aap-profile-run-metric-value", text),
+        createElement("span", "aap-profile-run-metric-label", label),
+      );
+      row.append(iconEl, textEl);
+      if (title) row.title = title;
+      return row;
+    };
+
+    // Display text for rows that depend on createdAt (actor details).
+    const catCreatedAtText = (formatted) => {
+      if (catPending) return catPending;
+      if (catDetailStatus !== "done" && catDetailStatus !== "failed") return "Loading…";
+      if (catDetailStatus === "failed" && catMissing > 0) return "–";
+      return formatted;
+    };
+    // Tooltip for those rows in loading or failed states.
+    const catCreatedAtTitle = () => {
+      if (!stats || catDetailStatus === "done") return "";
+      if (catDetailStatus !== "failed") return "Counting across every Actor";
+      return catMissing > 0 ? `Couldn't check ${catMissing.toLocaleString()} of ${catTotal.toLocaleString()} Actor${catTotal === 1 ? "" : "s"}` : "";
+    };
+
+    // Concentration rows: hidden for a single Actor; show "—" with no users.
+    const hasConcentration = catalogue?.halfUsersFromCount != null;
+    const concentrationRows = catTotal > 1 ? [
+      buildCatalogRow(
+        "Half the users from",
+        "trend",
+        catPending ?? (hasConcentration ? `${catalogue.halfUsersFromCount} of ${catTotal} Actor${catTotal === 1 ? "" : "s"}` : "–"),
+        !catPending && !hasConcentration ? "No monthly users" : "",
+      ),
+      buildCatalogRow(
+        "Top Actor's share",
+        "trend",
+        catPending ?? (hasConcentration ? `${catalogue.topActorSharePercent}%` : "–"),
+        !catPending && !hasConcentration ? "No monthly users" : "",
+      ),
+    ] : [];
+
+    // "New Actors, last 12 months"
+    const n12m = catalogue?.newActors12m;
+    const n12mDays = n12m > 1 ? Math.round(365 / n12m) : null;
+    const newActorsText = n12m == null ? "–"
+      : n12m === 0 ? "None in 12 months"
+      : n12m === 1 ? "1 in 12 months"
+      : `${n12m} · one every ${n12mDays} day${n12mDays === 1 ? "" : "s"}`;
+
+    // "Newest Actor"
+    const ageMs = catalogue?.newestActorAgeMs;
+    const ageDays = ageMs == null ? null : Math.floor(ageMs / 86400000);
+    const newestActorText = ageDays == null ? "–"
+      : ageDays === 0 ? "Today"
+      : ageDays === 1 ? "1 day ago"
+      : `${ageDays.toLocaleString()} days ago`;
+
+    const catHeading = createHeading("Catalogue", "aap-profile-community-heading");
+    catHeading.title = "Counts Actors still listed. Deleted Actors are not included.";
+    const catalogueSection = [
+      catHeading,
+      ...concentrationRows,
+      buildCatalogRow("New Actors, last 12 months", "calendar", catCreatedAtText(newActorsText), catCreatedAtTitle()),
+      buildCatalogRow("Newest Actor", "calendar", catCreatedAtText(newestActorText), catCreatedAtTitle()),
+    ];
+
     state.profileStatsHost.replaceChildren(
       headingRow,
       ...createRows(runMetrics, ""),
       createHeading("Community", "aap-profile-community-heading"),
       ...createRows(communityMetrics, "aap-profile-community-metric"),
+      ...catalogueSection,
     );
-    state.profileStatsHost.setAttribute("aria-label", "Run activity and community metrics");
+    state.profileStatsHost.setAttribute("aria-label", "Run activity, community, and catalogue metrics");
     state.profileStatsHost.setAttribute("aria-live", "off");
   }
 
@@ -344,6 +428,7 @@
       monthlyRunsComplete: AAP_PROFILE_SORT.hasMetricForAll(merged, "monthlyRuns"),
       bookmarksComplete: AAP_PROFILE_SORT.hasMetricForAll(merged, "bookmarks"),
       ...updatedThisWeek(merged),
+      catalogue: AAP_PROFILE_SORT.catalogueStats(merged),
     };
   }
 

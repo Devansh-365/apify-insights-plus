@@ -239,4 +239,83 @@ assert.equal(helpers.applyActorDetails(actors, { "actor-a": { monthlyRuns: 99 } 
 const built = helpers.applyActorDetails(storeOnly, { s1: { monthlyRuns: 1, builtAt: "2026-12-01T13:04:17.064Z" } });
 assert.equal(built[0].builtAt, "2026-12-01T13:04:17.064Z", "the build date reaches the Actor for the profile's freshness row");
 
+// catalogueStats: concentration, launch rhythm, and freshness.
+// Fixed "now": 2026-12-12T00:00:00.000Z
+const CAT_NOW = Date.parse("2026-12-12T00:00:00.000Z");
+
+// Single Actor: concentration rows hidden (null).
+const singleActors = [{ id: "s1", mau: 100, createdAt: "2026-11-01T00:00:00.000Z" }];
+const singleCat = helpers.catalogueStats(singleActors, CAT_NOW);
+assert.equal(singleCat.totalActors, 1);
+assert.equal(singleCat.halfUsersFromCount, null, "single Actor: no concentration");
+assert.equal(singleCat.topActorSharePercent, null, "single Actor: no top share");
+assert.equal(singleCat.newActors12m, 1, "single Actor still counts for date rows");
+assert.equal(singleCat.missingCreatedAt, 0);
+
+// Multiple Actors with full data.
+// totalMau = 100+70+20+10+0 = 200. Sorted [100, 70, 20, 10, 0].
+// halfUsers: 100*2=200>=200 → count=1. topShare=100/200*100=50%.
+const catActors = [
+  { id: "a", mau: 100, createdAt: "2026-10-01T00:00:00.000Z" }, // 72 days ago, in 12m
+  { id: "b", mau: 70,  createdAt: "2026-06-01T00:00:00.000Z" }, // 194 days ago, in 12m
+  { id: "c", mau: 20,  createdAt: "2025-12-15T00:00:00.000Z" }, // 362 days ago, in 12m
+  { id: "d", mau: 10,  createdAt: "2024-01-01T00:00:00.000Z" }, // over 12m ago
+  { id: "e", mau: 0,   createdAt: null },                        // no createdAt
+];
+const catMulti = helpers.catalogueStats(catActors, CAT_NOW);
+assert.equal(catMulti.totalActors, 5);
+assert.equal(catMulti.halfUsersFromCount, 1, "top Actor alone covers ≥50%");
+assert.equal(catMulti.topActorSharePercent, 50);
+assert.equal(catMulti.newActors12m, 3, "a, b, c are within 12 months");
+assert.equal(catMulti.missingCreatedAt, 1, "actor-e has no createdAt");
+// Newest is actor-a: 2026-10-01, age = 72 days.
+const catNewestDays = Math.floor(catMulti.newestActorAgeMs / 86400000);
+assert.equal(catNewestDays, 72);
+
+// Concentration with two Actors where neither alone reaches 50%.
+// A=40, B=40, C=20 → sorted [40, 40, 20], totalMau=100.
+// running: 40→80<100; 40→80 (cumulative 80→80*2=160>=100) → count=2.
+const threeActors = [
+  { id: "x", mau: 40, createdAt: "2026-01-01T00:00:00.000Z" },
+  { id: "y", mau: 40, createdAt: "2026-02-01T00:00:00.000Z" },
+  { id: "z", mau: 20, createdAt: "2026-03-01T00:00:00.000Z" },
+];
+const catThree = helpers.catalogueStats(threeActors, CAT_NOW);
+assert.equal(catThree.halfUsersFromCount, 2, "two Actors needed to reach 50%");
+assert.equal(catThree.topActorSharePercent, 40);
+
+// No monthly users: concentration both null, date rows still work.
+const noMauActors = [
+  { id: "a", mau: 0,   createdAt: "2026-11-01T00:00:00.000Z" },
+  { id: "b", mau: null, createdAt: "2026-10-01T00:00:00.000Z" },
+];
+const catNoMau = helpers.catalogueStats(noMauActors, CAT_NOW);
+assert.equal(catNoMau.halfUsersFromCount, null, "no monthly users → no concentration");
+assert.equal(catNoMau.topActorSharePercent, null);
+assert.equal(catNoMau.newActors12m, 2, "createdAt rows still work with zero mau");
+
+// Zero new Actors in 12 months.
+const oldActors = [
+  { id: "a", mau: 50, createdAt: "2024-01-01T00:00:00.000Z" },
+  { id: "b", mau: 30, createdAt: "2023-06-01T00:00:00.000Z" },
+];
+const catOld = helpers.catalogueStats(oldActors, CAT_NOW);
+assert.equal(catOld.newActors12m, 0, "both Actors older than 12 months");
+// Newest is actor-a (2024-01-01), age > 365 days.
+assert.ok(catOld.newestActorAgeMs > 365 * 86400000);
+
+// No createdAt at all: date fields null, concentration still works.
+const noDates = [{ id: "a", mau: 100 }, { id: "b", mau: 50 }];
+const catNoDates = helpers.catalogueStats(noDates, CAT_NOW);
+assert.equal(catNoDates.newActors12m, null, "null until any actor has a date");
+assert.equal(catNoDates.newestActorAgeMs, null);
+assert.equal(catNoDates.missingCreatedAt, 2);
+assert.equal(catNoDates.halfUsersFromCount, 1, "concentration still computed from mau");
+
+// Empty catalog.
+const catEmpty = helpers.catalogueStats([], CAT_NOW);
+assert.equal(catEmpty.totalActors, 0);
+assert.equal(catEmpty.halfUsersFromCount, null);
+assert.equal(catEmpty.newActors12m, null);
+
 console.log("Profile Actor sorting tests passed");
