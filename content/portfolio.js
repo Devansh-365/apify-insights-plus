@@ -20,6 +20,7 @@
   const PACE_ACTIONS = ["declining", "growing"];
   const MODEL = self.AAP_PORTFOLIO_MODEL;
   const FRESHNESS = self.AAP_FRESHNESS;
+  const BUILD_IMPACT = self.AAP_BUILD_IMPACT || null;
   // Build dates: one public request per Actor, kept for hours (an Actor
   // gets a new build a few times a day at most).
   const BUILDS_CACHE_NAME = "portfolio-builds";
@@ -30,6 +31,9 @@
   const PRICE_IMPACT_MODEL = self.AAP_PRICE_IMPACT;
   const PRICE_IMPACT_VIEW = "price-impact";
   const PRICE_IMPACT_TTL_MS = 6 * 60 * 60 * 1000;
+  // Build regression: run-statistics per Actor, re-fetched alongside builds.
+  const BUILD_IMPACT_TTL_MS = 6 * 60 * 60 * 1000;
+  const BUILD_IMPACT_RETRY_MS = 60 * 1000;
 
   const ui = {
     group: "all",
@@ -53,7 +57,9 @@
   const previousRowsCache = new Map();
   const previousRowsLoading = new Set();
   // Build dates for the signed-in account: { [actorId]: { builtAt,
-  // modifiedAt } | null }, null meaning the Actor has no public record.
+  // modifiedAt, buildNumber, buildHistory } | null }, null meaning the Actor
+  // has no public record. buildHistory is an array of the last HISTORY_MAX
+  // observed builds ({ buildNumber, finishedAt, seenAt }).
   const builds = {
     scope: null,
     byId: null,
@@ -75,6 +81,21 @@
   const priceImpactLoading = new Set();
   // Actors whose pricing disclosure is currently open.
   const openPricingDisclosures = new Set();
+  // Run-statistics regression results: Map<actorId, regressionResult>.
+  // Loaded after builds so each result has the build date and history.
+  const buildImpact = {
+    scope: null,
+    byId: null,
+    loadedAt: 0,
+    status: "idle",
+    done: 0,
+    total: 0,
+    promise: null,
+    failedAt: 0,
+    failedIds: new Set(),
+    retryTimer: null,
+    tag: null,
+  };
 
   function createElement(tag, className, text) {
     const element = document.createElement(tag);
@@ -154,6 +175,146 @@
     }, BUILDS_RETRY_MS + 1000);
   }
 
+  // --- Build regression loading (run-statistics per Actor) ----------------
+
+  function stopBuildImpact() {
+    if (buildImpact.tag) self.AAP_API?.cancel?.(buildImpact.tag);
+    clearTimeout(buildImpact.retryTimer);
+    Object.assign(buildImpact, { promise: null, tag: null, retryTimer: null });
+    if (buildImpact.status !== "done") buildImpact.status = "idle";
+  }
+
+  function resetBuildImpact(scope) {
+    stopBuildImpact();
+    Object.assign(buildImpact, { scope, byId: null, loadedAt: 0, status: "idle", done: 0, total: 0, failedAt: 0, failedIds: new Set() });
+  }
+
+  function retryBuildImpactLater() {
+    clearTimeout(buildImpact.retryTimer);
+    buildImpact.retryTimer = setTimeout(() => {
+      buildImpact.retryTimer = null;
+      if (host && lastAnalysis) loadBuildImpact(lastAnalysis.rows);
+    }, BUILD_IMPACT_RETRY_MS + 1000);
+  }
+
+  // Loads run-statistics for Actors that matter (core earners, paying users,
+  // top quarter by users) and have a build date. Computes a regression result
+  // per Actor using BUILD_IMPACT.checkRegression. Mirrors loadBuilds in
+  // structure: operation token, failed-retry timer, early returns.
+  function loadBuildImpact(rows) {
+    if (!BUILD_IMPACT || !self.AAP_API?.runStatistics || !self.AAP_API?.pooled) return;
+    const scope = accountScope();
+    if (buildImpact.scope !== scope) resetBuildImpact(scope);
+    if (buildImpact.promise) return;
+
+    // Only check Actors that matter and have a build date loaded.
+    const overdueUsers = lastAnalysis?.thresholds?.overdueUsers ?? 5;
+    const targets = rows.filter(
+      (row) =>
+        (row.isCore || row.payingUsers > 0 || row.users >= overdueUsers) &&
+        row.id &&
+        row.builtAt &&
+        builds.byId?.has(row.id),
+    );
+    if (!targets.length) return;
+
+    const known = buildImpact.byId || new Map();
+    const stale = !buildImpact.byId || Date.now() - buildImpact.loadedAt >= BUILD_IMPACT_TTL_MS;
+    if (buildImpact.status === "failed" && Date.now() - buildImpact.failedAt < BUILD_IMPACT_RETRY_MS) return;
+    const toFetch = targets.filter(
+      (row) => stale || !known.has(row.id) || buildImpact.failedIds.has(row.id),
+    );
+    if (!toFetch.length) {
+      if (!buildImpact.byId) { buildImpact.byId = known; buildImpact.status = "done"; }
+      return;
+    }
+
+    const operation = Promise.resolve().then(async () => {
+      const next = new Map(known);
+      buildImpact.byId = next;
+      buildImpact.status = "loading";
+      buildImpact.done = 0;
+      buildImpact.total = toFetch.length;
+      const tag = `portfolio-build-impact:${Date.now()}`;
+      buildImpact.tag = tag;
+      const failedIds = new Set();
+      const todayUtc = new Date().toISOString().slice(0, 10);
+
+      const results = await self.AAP_API.pooled(
+        toFetch,
+        async (row, _index, { priority }) => {
+          try {
+            const buildEntry = builds.byId?.get(row.id);
+            if (!buildEntry?.builtAt) return null;
+
+            const buildDay = buildEntry.builtAt.slice(0, 10);
+            const history = buildEntry.buildHistory || [];
+            // Previous build: the second-to-last in history.
+            const prevEntry = history.length >= 2 ? history[history.length - 2] : null;
+            const prevBuildDay = prevEntry?.finishedAt ? prevEntry.finishedAt.slice(0, 10) : null;
+            const buildNumber = buildEntry.buildNumber || null;
+
+            // Determine months to fetch: month of (builtAt − 14d), build month,
+            // current month. Deduped; at most 2–3 calls, past months are cached.
+            const buildMs = Date.parse(buildDay + "T00:00:00Z");
+            const beforeStartDay = new Date(buildMs - BUILD_IMPACT.BEFORE_WINDOW_DAYS * BUILD_IMPACT.DAY_MS)
+              .toISOString()
+              .slice(0, 10);
+            const monthOf = (day) => day.slice(0, 7) + "-01";
+            const monthsNeeded = [...new Set([monthOf(beforeStartDay), monthOf(buildDay), monthOf(todayUtc)])].sort();
+
+            const statsList = await Promise.all(
+              monthsNeeded.map((month) =>
+                self.AAP_API.runStatistics(month, [row.id], { priority, tag })
+                  .then((raw) => raw?.dailyStats || {})
+                  .catch(() => ({})),
+              ),
+            );
+            const dailyStats = BUILD_IMPACT.mergeDailyStats(statsList);
+            const regression = BUILD_IMPACT.checkRegression({ dailyStats, buildDay, prevBuildDay, todayUtc, buildNumber });
+            next.set(row.id, regression);
+          } catch {
+            failedIds.add(row.id);
+          }
+          return true;
+        },
+        {
+          priority: "background",
+          onProgress: (done) => {
+            if (buildImpact.tag !== tag) return;
+            buildImpact.done = done;
+          },
+        },
+      );
+
+      if (buildImpact.promise !== operation || buildImpact.tag !== tag) return;
+      buildImpact.tag = null;
+      if (stale) buildImpact.loadedAt = Date.now();
+      buildImpact.failedIds = failedIds;
+      const failed = failedIds.size || results.failures?.length || 0;
+      buildImpact.status = failed ? "failed" : "done";
+      if (failed) {
+        buildImpact.failedAt = Date.now();
+        retryBuildImpactLater();
+      }
+    })
+      .catch(() => {
+        if (buildImpact.promise !== operation) return;
+        buildImpact.tag = null;
+        buildImpact.status = "failed";
+        buildImpact.failedAt = Date.now();
+        retryBuildImpactLater();
+      })
+      .finally(() => {
+        if (buildImpact.promise !== operation) return;
+        buildImpact.promise = null;
+        rerender();
+      });
+    buildImpact.promise = operation;
+  }
+
+  // -------------------------------------------------------------------------
+
   // Each Actor's live build date, from its public record (the Console's
   // analytics rows carry none). Loads in the background with progress,
   // fetching only Actors missing from the saved copy until it is stale.
@@ -205,9 +366,18 @@
           try {
             const response = await self.AAP_API.publicActorDetails(`${row.username}/${row.name}`, { priority, cacheMode: "no-store", tag });
             const data = response?.data && typeof response.data === "object" ? response.data : response;
+            const builtAt = FRESHNESS.builtAtOf(response);
+            const buildNumber = data?.taggedBuilds?.latest?.buildNumber || null;
+            const existing = known.get(row.id);
+            const prevHistory = existing?.buildHistory || [];
+            const buildHistory = BUILD_IMPACT
+              ? BUILD_IMPACT.updateHistory({ buildNumber, finishedAt: builtAt }, prevHistory)
+              : prevHistory;
             next.set(row.id, {
-              builtAt: FRESHNESS.builtAtOf(response),
+              builtAt,
               modifiedAt: data?.modifiedAt || null,
+              buildNumber,
+              buildHistory,
               pricingInfos: Array.isArray(data?.pricingInfos) ? data.pricingInfos : null,
             });
           } catch (error) {
@@ -406,6 +576,7 @@
       sticky: entry.latest || null,
       builds: builds.scope === accountScope() ? builds.byId : null,
       buildsLoading: builds.status === "loading" || !!builds.promise,
+      buildImpact: buildImpact.scope === accountScope() ? buildImpact.byId : null,
     });
     MODEL.compareSnapshot(analysis, baseline);
     if (!analysis.thresholds.paceLoading && !analysis.thresholds.buildsLoading) {
@@ -1179,11 +1350,13 @@
     if (!force && lastInput && lastInput.data === data && lastInput.previousRows === previous.rows) {
       // Same data: still refresh build dates once they pass their 6 hours.
       if (lastAnalysis) loadBuilds(lastAnalysis.rows);
+      if (lastAnalysis) loadBuildImpact(lastAnalysis.rows);
       return;
     }
     lastInput = { data, context, previousRows: previous.rows };
     lastAnalysis = rowsByMonth && snapshots ? classify(rowsByMonth, previous) : null;
     if (lastAnalysis) loadBuilds(lastAnalysis.rows);
+    if (lastAnalysis) loadBuildImpact(lastAnalysis.rows);
 
     const caption = host.querySelector(".aap-portfolio-caption");
     if (lastAnalysis) {
@@ -1206,6 +1379,7 @@
 
   function remove() {
     stopBuilds();
+    stopBuildImpact();
     host?.remove();
     host = null;
     lastInput = null;

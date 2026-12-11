@@ -54,6 +54,7 @@
         "lib/visibility.js",
         "lib/actor-filter.js",
         "lib/benchmark.js",
+        "lib/build-impact.js",
         "lib/portfolio.js",
         "lib/price-impact.js",
         "lib/quality-inbox.js",
