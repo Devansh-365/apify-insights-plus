@@ -26,6 +26,10 @@
   const BUILDS_TTL_MS = 6 * 60 * 60 * 1000;
   const BUILDS_RETRY_MS = 60 * 1000;
   const BUILDS_RENDER_EVERY = 25;
+  // Pricing-history disclosure: lazy-loaded daily data + computed readouts.
+  const PRICE_IMPACT_MODEL = self.AAP_PRICE_IMPACT;
+  const PRICE_IMPACT_VIEW = "price-impact";
+  const PRICE_IMPACT_TTL_MS = 6 * 60 * 60 * 1000;
 
   const ui = {
     group: "all",
@@ -64,6 +68,13 @@
     retryTimer: null,
     tag: null,
   };
+
+  // Per-Actor pricing history state: { [actorId]: { status, changes, readout } }.
+  // Populated lazily when the user opens the "Pricing history" disclosure.
+  const priceImpactData = new Map();
+  const priceImpactLoading = new Set();
+  // Actors whose pricing disclosure is currently open.
+  const openPricingDisclosures = new Set();
 
   function createElement(tag, className, text) {
     const element = document.createElement(tag);
@@ -194,7 +205,11 @@
           try {
             const response = await self.AAP_API.publicActorDetails(`${row.username}/${row.name}`, { priority, cacheMode: "no-store", tag });
             const data = response?.data && typeof response.data === "object" ? response.data : response;
-            next.set(row.id, { builtAt: FRESHNESS.builtAtOf(response), modifiedAt: data?.modifiedAt || null });
+            next.set(row.id, {
+              builtAt: FRESHNESS.builtAtOf(response),
+              modifiedAt: data?.modifiedAt || null,
+              pricingInfos: Array.isArray(data?.pricingInfos) ? data.pricingInfos : null,
+            });
           } catch (error) {
             if (error?.status !== 404) {
               failedIds.add(row.id);
@@ -239,6 +254,75 @@
         rerender();
       });
     builds.promise = operation;
+  }
+
+  // Lazily load per-Actor daily data (profitMargin, runStatistics,
+  // userCountStatistics) for the window around its latest real price change,
+  // compute the readout, and cache the result. Called when the user opens the
+  // "Pricing history" disclosure for a row.
+  function loadPriceImpactData(actorId, pricingInfos) {
+    if (!PRICE_IMPACT_MODEL || !self.AAP_API?.profitMargin || priceImpactLoading.has(actorId)) return;
+    priceImpactLoading.add(actorId);
+    const scope = accountScope();
+    const today = new Date().toISOString().slice(0, 10);
+
+    Promise.resolve().then(async () => {
+      // Check view cache first.
+      if (self.AAP_CACHE?.getView) {
+        const cached = await self.AAP_CACHE.getView(PRICE_IMPACT_VIEW, PRICE_IMPACT_TTL_MS, `${scope}:${actorId}`).catch(() => null);
+        if (cached?.hit && !cached.stale && cached.data) {
+          priceImpactData.set(actorId, cached.data);
+          rerender();
+          return;
+        }
+      }
+      const changes = PRICE_IMPACT_MODEL.classifyAll(pricingInfos, today);
+      // Find the latest entry that has a readout (price-up/down or model-change, excluding initial).
+      const readoutChange = [...changes].reverse().find((c) =>
+        (c.kind === "price-up" || c.kind === "price-down" || c.kind === "model-change") &&
+        c.beforeModel !== null
+      );
+      if (!readoutChange?.startedAt) {
+        const result = { status: "no-change", changes };
+        priceImpactData.set(actorId, result);
+        rerender();
+        return;
+      }
+      const changeDate = readoutChange.startedAt.slice(0, 10);
+      // Months covering [changeDate − MAX_WINDOW_DAYS, today].
+      const windowStart = new Date(changeDate + "T00:00:00Z");
+      windowStart.setUTCDate(windowStart.getUTCDate() - PRICE_IMPACT_MODEL.MAX_WINDOW_DAYS);
+      const monthStart = `${windowStart.getUTCFullYear()}-${String(windowStart.getUTCMonth() + 1).padStart(2, "0")}-01`;
+      const months = AAPR.monthKeysBetween(monthStart, today);
+      const opts = { priority: "background" };
+      const monthData = await Promise.all(months.map(async (month) => {
+        const [margin, runs, users] = await Promise.all([
+          self.AAP_API.profitMargin(month, [actorId], opts).catch(() => null),
+          self.AAP_API.runStatistics(month, [actorId], opts).catch(() => null),
+          self.AAP_API.userCountStatistics(month, [actorId], opts).catch(() => null),
+        ]);
+        return { margin, runs, users };
+      }));
+      const revenueByDay = PRICE_IMPACT_MODEL.flatRevenue(monthData.map((m) => m.margin));
+      const runsByDay = PRICE_IMPACT_MODEL.flatRuns(monthData.map((m) => m.runs));
+      const usersByDay = PRICE_IMPACT_MODEL.flatUsers(monthData.map((m) => m.users));
+      const readout = PRICE_IMPACT_MODEL.computeReadout(
+        readoutChange,
+        { revenueByDay, runsByDay, usersByDay },
+        null,
+        today,
+      );
+      const result = { status: "loaded", changes, readoutChange, readout };
+      priceImpactData.set(actorId, result);
+      self.AAP_CACHE?.setView?.(PRICE_IMPACT_VIEW, result, `${scope}:${actorId}`)?.catch?.(() => {});
+    })
+      .catch(() => {
+        priceImpactData.set(actorId, { status: "failed" });
+      })
+      .finally(() => {
+        priceImpactLoading.delete(actorId);
+        rerender();
+      });
   }
 
   // Pace needs the month before the latest month. When the range does not
@@ -750,6 +834,26 @@
     if (row.change && analysis.changes) {
       actor.appendChild(createElement("span", "aap-portfolio-change", changeText(row, analysis.changes.since)));
     }
+    // Pricing history disclosure button (only when pricingInfos is loaded).
+    const pricingInfos = builds.byId?.get?.(row.id)?.pricingInfos;
+    if (pricingInfos?.length) {
+      const isOpen = openPricingDisclosures.has(row.id);
+      const pricingBtn = createElement("button", "aap-portfolio-pricing-btn", "Pricing history");
+      pricingBtn.type = "button";
+      pricingBtn.dataset.pricingId = row.id;
+      pricingBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      actor.appendChild(pricingBtn);
+      // Row note when guard passes (kind from readoutChange, metrics from readout).
+      const impactState = priceImpactData.get(row.id);
+      if (impactState?.status === "loaded" && impactState.readout?.status === "ok") {
+        const { readout, readoutChange } = impactState;
+        const pctStr = (r) => `${Math.round(Math.abs(r * 100))}%`;
+        const arrow = readoutChange.kind === "price-down" ? "↓" : "↑";
+        let note = `Price ${arrow}${pctStr(readoutChange.ratio)} on ${dayLabel(readoutChange.startedAt)} · revenue/day ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} since`;
+        if (readout.control != null) note += ` (other Actors ${readout.control.change >= 0 ? "+" : ""}${Math.round(readout.control.change * 100)}%)`;
+        actor.appendChild(createElement("span", "aap-portfolio-pricing-note", note));
+      }
+    }
 
     const revenue = createElement("td", "aap-portfolio-revenue");
     revenue.appendChild(createElement("strong", "aap-portfolio-value", money(row.revenue)));
@@ -820,6 +924,91 @@
     return pager;
   }
 
+  function renderPricingHistoryRow(row, impactState) {
+    const tr = document.createElement("tr");
+    tr.className = "aap-portfolio-pricing-row";
+    const td = document.createElement("td");
+    td.colSpan = COLUMNS.length;
+    td.className = "aap-portfolio-pricing-history";
+
+    if (!impactState || impactState.status === "failed") {
+      const msg = createElement("span", "aap-portfolio-pricing-note", impactState ? "Failed to load pricing history." : "Loading…");
+      if (impactState?.status === "failed") {
+        const retry = createElement("button", "aap-portfolio-pricing-btn", "Retry");
+        retry.type = "button";
+        retry.dataset.pricingId = row.id;
+        retry.dataset.pricingRetry = "1";
+        td.append(msg, document.createTextNode(" "), retry);
+      } else {
+        td.appendChild(msg);
+      }
+      tr.appendChild(td);
+      return tr;
+    }
+
+    const changes = impactState.changes || [];
+    if (changes.length) {
+      const table = createElement("table", "aap-portfolio-pricing-table");
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      ["Date", "Change", "Detail"].forEach((h) => {
+        const th = document.createElement("th");
+        th.textContent = h;
+        headRow.appendChild(th);
+      });
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const c of changes) {
+        const cr = document.createElement("tr");
+        const dateCell = document.createElement("td");
+        dateCell.textContent = c.startedAt ? dayLabel(c.startedAt) : "–";
+        const kindCell = document.createElement("td");
+        kindCell.textContent = c.label || c.kind || "–";
+        const detailCell = document.createElement("td");
+        if (c.priceBefore && c.priceAfter) {
+          detailCell.textContent = `${money(c.priceBefore.priceUsd)} / ${c.priceBefore.unit} → ${money(c.priceAfter.priceUsd)} / ${c.priceAfter.unit}`;
+        } else if (c.beforeModel != null && c.afterModel) {
+          detailCell.textContent = `${c.beforeModel ?? "Free"} → ${c.afterModel}`;
+        }
+        cr.append(dateCell, kindCell, detailCell);
+        tbody.appendChild(cr);
+      }
+      table.appendChild(tbody);
+      td.appendChild(table);
+    }
+
+    // Readout card for the latest real change.
+    const readout = impactState.readout;
+    if (readout) {
+      const card = createElement("div", "aap-portfolio-pricing-readout");
+      if (readout.status === "ok") {
+        const pctStr = (r) => `${r >= 0 ? "+" : ""}${Math.round(r * 100)}%`;
+        card.appendChild(createElement("strong", null, `Revenue/day: ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} (${pctStr(readout.revChange)})`));
+        const details = [`${Math.round(readout.beforeRuns)} → ${Math.round(readout.afterRuns)} runs/day`];
+        const userBefore = readout.beforePayingUsers ?? readout.beforeFreeUsers;
+        const userAfter = readout.afterPayingUsers ?? readout.afterFreeUsers;
+        const userLabel = readout.beforePayingUsers != null ? "paying users/day" : "users/day";
+        if (userBefore != null) details.push(`${userBefore?.toFixed(1)} → ${userAfter?.toFixed(1)} ${userLabel}`);
+        if (readout.revPerPayingBefore != null) details.push(`${money(readout.revPerPayingBefore)} → ${money(readout.revPerPayingAfter)} revenue/user`);
+        if (readout.control != null) details.push(`other Actors: ${pctStr(readout.control.change)}`);
+        card.appendChild(createElement("span", "aap-portfolio-pricing-note", details.join(" · ")));
+      } else if (readout.status === "too-soon") {
+        card.appendChild(createElement("span", "aap-portfolio-pricing-note", "Less than 7 days since this change — check back later."));
+      } else if (readout.status === "below-guard") {
+        card.appendChild(createElement("span", "aap-portfolio-pricing-note", "Too little activity to compare."));
+      } else if (readout.status === "no-data") {
+        card.appendChild(createElement("span", "aap-portfolio-pricing-note", "No readout available for this change."));
+      }
+      td.appendChild(card);
+    } else if (impactState.status === "no-change") {
+      td.appendChild(createElement("span", "aap-portfolio-pricing-note", "No price changes recorded."));
+    }
+
+    tr.appendChild(td);
+    return tr;
+  }
+
   function renderTable(analysis) {
     const rows = visibleRows(analysis);
     const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -832,7 +1021,12 @@
     table.setAttribute("aria-label", "Actor portfolio");
     table.appendChild(renderHead());
     const body = document.createElement("tbody");
-    for (const row of rows.slice(first, first + PAGE_SIZE)) body.appendChild(renderRow(row, analysis));
+    for (const row of rows.slice(first, first + PAGE_SIZE)) {
+      body.appendChild(renderRow(row, analysis));
+      if (openPricingDisclosures.has(row.id)) {
+        body.appendChild(renderPricingHistoryRow(row, priceImpactData.get(row.id)));
+      }
+    }
     if (!rows.length) {
       const empty = document.createElement("tr");
       const freshnessLabel = FRESHNESS?.BUCKETS.find((bucket) => bucket.key === ui.freshness)?.label;
@@ -908,6 +1102,22 @@
       host.querySelector(".aap-portfolio-page[aria-current]")?.focus({ preventScroll: true });
       return;
     } else {
+      const pricingTarget = event.target.closest("[data-pricing-id]");
+      if (pricingTarget) {
+        const actorId = pricingTarget.dataset.pricingId;
+        const isRetry = !!pricingTarget.dataset.pricingRetry;
+        if (isRetry) priceImpactData.delete(actorId);
+        if (openPricingDisclosures.has(actorId) && !isRetry) {
+          openPricingDisclosures.delete(actorId);
+        } else {
+          openPricingDisclosures.add(actorId);
+          if (!priceImpactData.has(actorId)) {
+            const pricingInfos = builds.byId?.get?.(actorId)?.pricingInfos;
+            if (pricingInfos) loadPriceImpactData(actorId, pricingInfos);
+          }
+        }
+        renderBody();
+      }
       return;
     }
     renderBody();

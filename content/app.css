@@ -2116,6 +2116,78 @@ th[aria-sort="descending"] .aap-portfolio-sort {
   vertical-align: middle !important;
 }
 
+/* Pricing history disclosure */
+.aap-portfolio-pricing-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  font-size: var(--aap-font-xs);
+  color: var(--aap-text-subtle);
+  background: none;
+  border: 1px solid var(--aap-border);
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 16px;
+}
+
+.aap-portfolio-pricing-btn:hover {
+  color: var(--aap-text);
+  border-color: var(--aap-text-subtle);
+}
+
+.aap-portfolio-pricing-btn[aria-expanded="true"] {
+  color: var(--aap-accent);
+  border-color: var(--aap-accent);
+}
+
+.aap-portfolio-pricing-note {
+  display: block;
+  margin-top: 3px;
+  font-size: var(--aap-font-xs);
+  color: var(--aap-text-subtle);
+  line-height: 16px;
+}
+
+.aap-portfolio-pricing-row > td {
+  padding: 0 !important;
+  background: var(--aap-bg-muted);
+}
+
+.aap-portfolio-pricing-history {
+  padding: 12px 16px !important;
+  border-top: none !important;
+}
+
+.aap-portfolio-pricing-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--aap-font-xs);
+  margin-bottom: 10px;
+}
+
+.aap-portfolio-pricing-table th,
+.aap-portfolio-pricing-table td {
+  padding: 4px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--aap-border);
+}
+
+.aap-portfolio-pricing-table thead th {
+  color: var(--aap-text-subtle);
+  font-weight: 500;
+}
+
+.aap-portfolio-pricing-readout {
+  padding: 8px 10px;
+  background: var(--aap-bg);
+  border: 1px solid var(--aap-border);
+  border-radius: 6px;
+  font-size: var(--aap-font-xs);
+  line-height: 20px;
+}
+
 .aap-portfolio-footer {
   display: flex;
   flex-wrap: wrap;

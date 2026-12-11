@@ -55,6 +55,7 @@
         "lib/actor-filter.js",
         "lib/benchmark.js",
         "lib/portfolio.js",
+        "lib/price-impact.js",
         "lib/quality-inbox.js",
         "lib/acquisition-triage.js",
         "lib/today.js",
