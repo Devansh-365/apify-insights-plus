@@ -5895,6 +5895,14 @@ th[aria-sort="descending"] .aap-portfolio-sort {
   cursor: progress;
 }
 
+.aap-profile-benchmark-movement-up {
+  color: var(--aap-success);
+}
+
+.aap-profile-benchmark-movement-down {
+  color: var(--aap-danger);
+}
+
 /* Sort and filter bar: quick views on top, then sort, then the optional
    custom filter. */
 .aap-profile-sort-controls,

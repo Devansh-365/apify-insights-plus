@@ -122,8 +122,14 @@
       const tag = createElement(
         "span",
         `aap-profile-benchmark-tag aap-profile-benchmark-tag-compact aap-profile-benchmark-tag-${model.state}`,
-        model.label,
       );
+      if (model.movement && model.movementDirection) {
+        const prefix = model.label.slice(0, model.label.lastIndexOf(model.movement));
+        tag.textContent = prefix;
+        tag.appendChild(createElement("span", `aap-profile-benchmark-movement aap-profile-benchmark-movement-${model.movementDirection}`, model.movement));
+      } else {
+        tag.textContent = model.label;
+      }
       tag.setAttribute("aria-label", model.ariaLabel);
       tag.title = model.ariaLabel;
       slot.replaceChildren(tag);

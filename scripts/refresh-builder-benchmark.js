@@ -344,6 +344,50 @@ async function scanStore({ onProgress = () => {}, onRetry = () => {} } = {}) {
   return compactSnapshot;
 }
 
+// Fetch the builder-rankings.json from the gist revision nearest 7 days ago
+// (accepting 5–10 days). Returns null on any failure so the job never aborts.
+async function fetchPreviousSnapshot(gistId, filename, now = Date.now()) {
+  if (!gistId) return null;
+  const TARGET_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+  const MIN_AGE_MS = 5 * 24 * 60 * 60 * 1000;
+  const MAX_AGE_MS = 10 * 24 * 60 * 60 * 1000;
+  let commits;
+  try {
+    commits = await fetchJson(`${GITHUB_API_URL}/gists/${encodeURIComponent(gistId)}/commits`);
+  } catch (error) {
+    console.warn(`[movement] Could not list gist commits: ${error.message}`);
+    return null;
+  }
+  if (!Array.isArray(commits) || !commits.length) return null;
+  let best = null;
+  let bestDiff = Infinity;
+  for (const commit of commits) {
+    const ageMs = now - Date.parse(commit.committed_at);
+    if (!Number.isFinite(ageMs) || ageMs < MIN_AGE_MS || ageMs > MAX_AGE_MS) continue;
+    const diff = Math.abs(ageMs - TARGET_AGE_MS);
+    if (diff < bestDiff) { bestDiff = diff; best = commit; }
+  }
+  if (!best) {
+    console.log("[movement] No gist revision found within 5–10 days ago; skipping weekly rank movement.");
+    return null;
+  }
+  const owner = best.user?.login;
+  if (!owner) { console.warn("[movement] Gist commit missing user login; skipping."); return null; }
+  const rawUrl = `https://gist.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(gistId)}/raw/${best.version}/${filename}`;
+  let previous;
+  try {
+    previous = await fetchJson(rawUrl);
+  } catch (error) {
+    console.warn(`[movement] Could not fetch previous snapshot: ${error.message}`);
+    return null;
+  }
+  if (!benchmark.validateSnapshot(previous)) {
+    console.warn("[movement] Previous snapshot failed validation; skipping weekly rank movement.");
+    return null;
+  }
+  return previous;
+}
+
 async function publishGist(gistId, token, filename, contents) {
   if (!gistId) throw new Error("BUILDER_BENCHMARK_GIST_ID is required to publish the snapshot.");
   if (!token) throw new Error("BUILDER_BENCHMARK_GIST_TOKEN is required to publish the snapshot.");
@@ -382,7 +426,23 @@ async function main() {
     },
   });
   console.log(`[scan] coverage ${snapshot.scan.coverage}; failed profiles ${snapshot.scan.failedProfiles}; rate-limited responses ${snapshot.scan.rateLimitedResponses}.`);
-  const contents = JSON.stringify(snapshot);
+  // Attach weekly rank movement when publishing to the gist. Any failure is
+  // non-fatal: the snapshot is published without movement data instead.
+  let enrichedSnapshot = snapshot;
+  if (process.env.BUILDER_BENCHMARK_GIST_ID) {
+    try {
+      const previousSnapshot = await fetchPreviousSnapshot(process.env.BUILDER_BENCHMARK_GIST_ID, filename);
+      if (previousSnapshot) {
+        enrichedSnapshot = benchmark.attachMovement(snapshot, previousSnapshot);
+        const count = Object.keys(enrichedSnapshot.rankDelta7d || {}).length;
+        console.log(`[movement] Attached weekly rank movement from ${enrichedSnapshot.scan.movementSince}; ${count} builders with deltas.`);
+      }
+    } catch (error) {
+      console.warn(`[movement] Failed to attach movement data: ${error.message}`);
+      enrichedSnapshot = snapshot;
+    }
+  }
+  const contents = JSON.stringify(enrichedSnapshot);
   const targetPath = outputPath || (!process.env.BUILDER_BENCHMARK_GIST_ID ? DEFAULT_OUTPUT_PATH : "");
   if (targetPath) {
     await fs.writeFile(targetPath, `${contents}\n`, "utf8");
@@ -412,6 +472,7 @@ if (require.main === module) {
 module.exports = {
   buildSnapshot: scanStore,
   fetchJson,
+  fetchPreviousSnapshot,
   fetchText,
   parseSitemapUsernames,
   profilePageUrl,
