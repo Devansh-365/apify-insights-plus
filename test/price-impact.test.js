@@ -382,3 +382,27 @@ assert.ok(readoutBig.status === "ok" || readoutBig.status === "below-guard");
 if (readoutBig.status === "ok") assert.equal(readoutBig.n, 28);
 
 console.log("Price impact tests passed");
+
+// compactPricingInfos keeps only what the classifier reads, and a trimmed
+// history doesn't invent an "Initial pricing" row for its oldest entry.
+{
+  const entries = Array.from({ length: 16 }, (_, i) => ({
+    pricingModel: "PRICE_PER_DATASET_ITEM",
+    pricePerUnitUsd: 0.001 * (i + 1),
+    unitName: "result",
+    startedAt: `2026-0${1 + Math.floor(i / 4)}-${String(10 + (i % 4)).padStart(2, "0")}T00:00:00.000Z`,
+    apifyMarginPercentage: 0.2,
+    notifiedAboutChangeAt: "2026-01-01T00:00:00.000Z",
+  }));
+  const compact = pi.compactPricingInfos(entries);
+  assert.equal(compact.length, 13, "keeps 12 changes plus a baseline");
+  assert.equal(compact[0].baselineOnly, true, "oldest kept entry is a baseline");
+  assert.equal(compact[1].apifyMarginPercentage, undefined, "drops fields the classifier ignores");
+  const changes = pi.classifyAll(compact, "2026-12-12");
+  assert.equal(changes.length, 12, "baseline isn't listed");
+  assert.ok(changes.every((c) => c.label !== "Initial pricing"), "no false initial pricing row");
+  assert.ok(changes.every((c) => c.price && c.price.unit === "result"), "each change carries its primary price");
+  assert.equal(pi.compactPricingInfos(null), null);
+  assert.equal(pi.compactPricingInfos([]), null);
+}
+console.log("Price impact compaction tests passed");

@@ -29,7 +29,8 @@
   const BUILDS_RENDER_EVERY = 25;
   // Pricing-history disclosure: lazy-loaded daily data + computed readouts.
   const PRICE_IMPACT_MODEL = self.AAP_PRICE_IMPACT;
-  const PRICE_IMPACT_VIEW = "price-impact";
+  // Bump the suffix when the stored readout shape changes, so old entries are ignored.
+  const PRICE_IMPACT_VIEW = "price-impact-v2";
   const PRICE_IMPACT_TTL_MS = 6 * 60 * 60 * 1000;
   // Build regression: run-statistics per Actor, re-fetched alongside builds.
   const BUILD_IMPACT_TTL_MS = 6 * 60 * 60 * 1000;
@@ -123,7 +124,8 @@
   }
 
   function dayLabel(day) {
-    return day ? AAPR.formatDate(day, { month: "short", day: "numeric" }) : "";
+    // Accepts "YYYY-MM-DD" or a full ISO timestamp (pricing entries carry both).
+    return day ? AAPR.formatDate(String(day).slice(0, 10), { month: "short", day: "numeric" }) : "";
   }
 
   const groupOf = (key) => MODEL.GROUPS.find((group) => group.key === key);
@@ -378,7 +380,9 @@
               modifiedAt: data?.modifiedAt || null,
               buildNumber,
               buildHistory,
-              pricingInfos: Array.isArray(data?.pricingInfos) ? data.pricingInfos : null,
+              pricingInfos: PRICE_IMPACT_MODEL?.compactPricingInfos
+                ? PRICE_IMPACT_MODEL.compactPricingInfos(data?.pricingInfos)
+                : null,
             });
           } catch (error) {
             if (error?.status !== 404) {
@@ -442,7 +446,6 @@
         const cached = await self.AAP_CACHE.getView(PRICE_IMPACT_VIEW, PRICE_IMPACT_TTL_MS, `${scope}:${actorId}`).catch(() => null);
         if (cached?.hit && !cached.stale && cached.data) {
           priceImpactData.set(actorId, cached.data);
-          rerender();
           return;
         }
       }
@@ -1019,8 +1022,10 @@
       if (impactState?.status === "loaded" && impactState.readout?.status === "ok") {
         const { readout, readoutChange } = impactState;
         const pctStr = (r) => `${Math.round(Math.abs(r * 100))}%`;
-        const arrow = readoutChange.kind === "price-down" ? "↓" : "↑";
-        let note = `Price ${arrow}${pctStr(readoutChange.ratio)} on ${dayLabel(readoutChange.startedAt)} · revenue/day ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} since`;
+        const revenueText = `revenue/day ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} since`;
+        let note = readoutChange.ratio != null
+          ? `Price ${readoutChange.kind === "price-down" ? "↓" : "↑"}${pctStr(readoutChange.ratio)} on ${dayLabel(readoutChange.startedAt)} · ${revenueText}`
+          : `Switched to ${pricingModelName(readoutChange.afterModel)} on ${dayLabel(readoutChange.startedAt)} · ${revenueText}`;
         if (readout.control != null) note += ` (other Actors ${readout.control.change >= 0 ? "+" : ""}${Math.round(readout.control.change * 100)}%)`;
         actor.appendChild(createElement("span", "aap-portfolio-pricing-note", note));
       }
@@ -1095,6 +1100,34 @@
     return pager;
   }
 
+  const PRICING_MODEL_NAMES = {
+    FREE: "Free",
+    PRICE_PER_DATASET_ITEM: "Pay per result",
+    PAY_PER_EVENT: "Pay per event",
+    FLAT_PRICE_PER_MONTH: "Rental",
+  };
+  const pricingModelName = (model) => PRICING_MODEL_NAMES[model] || (model ? String(model) : "Free");
+  const perThousand = (price) => (price ? `${money(price.priceUsd * 1000)} / 1K ${price.unit}` : null);
+
+  // One line saying what changed, in the same per-1K terms as the row meta.
+  function pricingChangeDetail(change) {
+    if (change.priceBefore && change.priceAfter) {
+      return `${perThousand(change.priceBefore)} → ${perThousand(change.priceAfter)}`;
+    }
+    if (change.kind === "model-change") {
+      const after = pricingModelName(change.afterModel);
+      const price = perThousand(change.price);
+      return change.beforeModel == null
+        ? [after, price].filter(Boolean).join(" · ")
+        : `${pricingModelName(change.beforeModel)} → ${after}${price ? ` · ${price}` : ""}`;
+    }
+    if (change.kind === "margin-only") return "No price change users can see";
+    const price = perThousand(change.price);
+    if (change.kind === "paid-tiers-only") return price ? `Free-plan price stays ${price}` : "Free-plan price unchanged";
+    if (change.kind === "events-edited" || change.kind === "primary-renamed") return price ? `Main price ${price}` : "";
+    return price || "";
+  }
+
   function renderPricingHistoryRow(row, impactState) {
     const tr = document.createElement("tr");
     tr.className = "aap-portfolio-pricing-row";
@@ -1137,11 +1170,7 @@
         const kindCell = document.createElement("td");
         kindCell.textContent = c.label || c.kind || "–";
         const detailCell = document.createElement("td");
-        if (c.priceBefore && c.priceAfter) {
-          detailCell.textContent = `${money(c.priceBefore.priceUsd)} / ${c.priceBefore.unit} → ${money(c.priceAfter.priceUsd)} / ${c.priceAfter.unit}`;
-        } else if (c.beforeModel != null && c.afterModel) {
-          detailCell.textContent = `${c.beforeModel ?? "Free"} → ${c.afterModel}`;
-        }
+        detailCell.textContent = pricingChangeDetail(c);
         cr.append(dateCell, kindCell, detailCell);
         tbody.appendChild(cr);
       }
@@ -1156,7 +1185,7 @@
       if (readout.status === "ok") {
         const pctStr = (r) => `${r >= 0 ? "+" : ""}${Math.round(r * 100)}%`;
         card.appendChild(createElement("strong", null, `Revenue/day: ${money(readout.beforeRevPerDay)} → ${money(readout.afterRevPerDay)} (${pctStr(readout.revChange)})`));
-        const details = [`${Math.round(readout.beforeRuns)} → ${Math.round(readout.afterRuns)} runs/day`];
+        const details = [`${Math.round(readout.beforeRunsPerDay)} → ${Math.round(readout.afterRunsPerDay)} runs/day`];
         const userBefore = readout.beforePayingUsers ?? readout.beforeFreeUsers;
         const userAfter = readout.afterPayingUsers ?? readout.afterFreeUsers;
         const userLabel = readout.beforePayingUsers != null ? "paying users/day" : "users/day";
@@ -1173,7 +1202,9 @@
       }
       td.appendChild(card);
     } else if (impactState.status === "no-change") {
-      td.appendChild(createElement("span", "aap-portfolio-pricing-note", "No price changes recorded."));
+      td.appendChild(createElement("span", "aap-portfolio-pricing-note", changes.length
+        ? "No price rise, cut or model change to compare yet. Readouts cover those, not paid-plan or event edits."
+        : "No price changes recorded."));
     }
 
     tr.appendChild(td);

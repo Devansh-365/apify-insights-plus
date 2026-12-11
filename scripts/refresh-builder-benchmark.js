@@ -373,7 +373,7 @@ async function fetchPreviousSnapshot(gistId, filename, now = Date.now()) {
   }
   const owner = best.user?.login;
   if (!owner) { console.warn("[movement] Gist commit missing user login; skipping."); return null; }
-  const rawUrl = `https://gist.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(gistId)}/raw/${best.version}/${filename}`;
+  const rawUrl = `https://gist.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(gistId)}/raw/${encodeURIComponent(best.version)}/${encodeURIComponent(filename)}`;
   let previous;
   try {
     previous = await fetchJson(rawUrl);
