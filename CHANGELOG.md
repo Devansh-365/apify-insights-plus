@@ -2,6 +2,24 @@
 
 All notable changes are listed here, newest first. Versions follow [semantic versioning](https://semver.org): a major version for changes that need new permissions or change how data is handled, a minor version for new features, a patch version for fixes.
 
+## [1.1.0] - 2026-12-13
+
+No new permissions, and no change to what data is read, stored or sent.
+
+### Added
+
+- **Actor filter on the Plus Monetization view.** A searchable picker scopes every chart, the portfolio table and the JSON export to the Actors you choose. An Actor picked in Apify's own picker carries over to Plus.
+- **Store status filter on My Actors.** It replaces the "Not public" toggle and lists Actors that are under maintenance or deprecated, with a count for each.
+- **Actor freshness.** The portfolio has an Updated column, an "Updated this week" tile, an Updated filter and an "Update overdue" action for earning Actors with no build in over 30 days. The profile panel has an "Updated this week" row.
+- **Pricing history in the portfolio.** Actors with price changes show "N price changes" under their name. It opens a list of changes, newest first, and compares revenue per day before and after the latest price rise, cut or model switch.
+- **Build regression check.** The portfolio flags an Actor whose failure rate rose after its latest build.
+- **Catalogue stats in the profile panel**, for any builder's apify.com profile.
+- **Weekly rank move on Builder Benchmark tags**, such as ▲12, counting only builders ranked in both weekly snapshots.
+
+### Fixed
+
+- Profile sorts by newest and recently updated, and the Last run chip, read each Actor's own record again, because the Store list no longer carries those dates.
+
 ## [1.0.0] - 2026-11-09
 
 The first Chrome Web Store release.
