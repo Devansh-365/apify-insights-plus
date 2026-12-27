@@ -2,6 +2,14 @@
 
 All notable changes are listed here, newest first. Versions follow [semantic versioning](https://semver.org): a major version for changes that need new permissions or change how data is handled, a minor version for new features, a patch version for fixes.
 
+## [1.1.1] - 2026-12-27
+
+No new permissions, and no change to what data is read, stored or sent.
+
+### Added
+
+- **Newest 5, 10 or 15 Actors** in the Actor picker on the Plus Monetization view. One click scopes every chart, the portfolio table and the JSON export to the Actors you created most recently, and the button reads "Newest 5". Creation dates come from each Actor's public record and are saved per account, so later visits only look up new Actors.
+
 ## [1.1.0] - 2026-12-13
 
 No new permissions, and no change to what data is read, stored or sent.

@@ -27,6 +27,7 @@
     let open = false;
     let loading = false;
     let failed = false;
+    let datesLoading = false;
     let applyTimer = null;
 
     const root = element("div", "aap-actor-picker");
@@ -57,6 +58,17 @@
     search.setAttribute("aria-autocomplete", "list");
     searchWrap.appendChild(search);
 
+    // "Newest 5 · 10 · 15": one click picks the Actors created most recently.
+    const quick = element("div", "aap-actor-picker-quick");
+    quick.setAttribute("role", "group");
+    quick.setAttribute("aria-label", "Pick your newest Actors");
+    const quickLabel = element("span", "aap-actor-picker-quick-label", "Newest");
+    quickLabel.setAttribute("aria-hidden", "true");
+    const quickButtons = element("span", "aap-actor-picker-quick-buttons");
+    const quickNote = element("span", "aap-actor-picker-quick-note");
+    quick.append(quickLabel, quickButtons, quickNote);
+    quick.hidden = true;
+
     const list = element("ul", "aap-actor-picker-list");
     list.id = `${uid}-list`;
     list.setAttribute("role", "listbox");
@@ -72,7 +84,7 @@
     clear.type = "button";
     footer.append(footerText, clear);
 
-    popover.append(searchWrap, list, message, footer);
+    popover.append(searchWrap, quick, list, message, footer);
     root.append(button, popover);
     syncButton();
 
@@ -86,7 +98,7 @@
       buttonLabel.textContent = label;
       buttonCount.hidden = ids.length < 2;
       buttonCount.textContent = ids.length < 2 ? "" : String(ids.length);
-      if (ids.length >= 2) buttonLabel.textContent = "Actors";
+      if (ids.length >= 2) buttonLabel.textContent = MODEL.newestSize(ids, actors) ? "Newest" : "Actors";
       button.classList.toggle("aap-actor-picker-button-filtered", ids.length > 0);
       button.title = ids.length ? `Showing ${label}. Click to change.` : "Showing every Actor. Click to pick some.";
       button.setAttribute("aria-label", `${ariaLabel}: ${label}`);
@@ -96,6 +108,68 @@
       const count = draft.size;
       footerText.textContent = count ? `${count} selected` : "All Actors";
       clear.disabled = count === 0;
+      syncQuick();
+    }
+
+    function shortDate(iso) {
+      const date = new Date(iso);
+      return Number.isFinite(date.getTime())
+        ? date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+        : "";
+    }
+
+    function quickTitle(size) {
+      const picked = MODEL.newestActors(actors, size);
+      const oldest = picked[picked.length - 1];
+      const since = oldest ? shortDate(oldest.createdAt) : "";
+      return `Your ${size} most recently created Actors${since ? `, created since ${since}` : ""}`;
+    }
+
+    // Rebuilt only when the sizes change, so focus stays on a pressed button.
+    let quickKey = "";
+    function syncQuick() {
+      const sizes = MODEL.newestSizes(actors);
+      const waiting = datesLoading && !sizes.length;
+      quick.hidden = !sizes.length && !waiting;
+      quickNote.textContent = datesLoading ? "Loading dates…" : "";
+      quickNote.hidden = !datesLoading;
+      const key = waiting ? "waiting" : sizes.join(",");
+      if (key !== quickKey) {
+        quickKey = key;
+        const shown = waiting ? MODEL.NEWEST_SIZES : sizes;
+        quickButtons.replaceChildren(...shown.map((size) => {
+          const chip = element("button", "aap-actor-picker-quick-button", String(size));
+          chip.type = "button";
+          chip.dataset.size = String(size);
+          return chip;
+        }));
+      }
+      const active = MODEL.newestSize([...draft], actors);
+      for (const chip of quickButtons.children) {
+        const size = Number(chip.dataset.size);
+        chip.disabled = waiting;
+        chip.setAttribute("aria-pressed", String(active === size));
+        chip.title = waiting ? "Loading creation dates" : active === size ? `${quickTitle(size)}. Click again for all Actors.` : quickTitle(size);
+        chip.setAttribute("aria-label", `Newest ${size} Actors`);
+      }
+    }
+
+    function quickChips() {
+      return [...quickButtons.children].filter((chip) => !chip.disabled);
+    }
+
+    function pickNewest(size) {
+      const ids = MODEL.newestSize([...draft], actors) === size ? [] : MODEL.newestIds(actors, size);
+      draft = new Set(ids);
+      // Chosen Actors move to the top; the click was not on the list, so
+      // nothing jumps under the pointer.
+      ordered = MODEL.order(actors, ids);
+      search.value = "";
+      activeIndex = 0;
+      renderList();
+      list.scrollTop = 0;
+      syncButton();
+      scheduleApply();
     }
 
     function optionId(index) {
@@ -262,7 +336,38 @@
         event.stopPropagation();
         closePopover(true);
       } else if (event.key === "Tab") {
+        const chips = quickChips();
+        if (!event.shiftKey && !quick.hidden && chips.length) {
+          event.preventDefault();
+          (chips.find((chip) => chip.getAttribute("aria-pressed") === "true") || chips[0]).focus({ preventScroll: true });
+          return;
+        }
         closePopover(false);
+      }
+    });
+    // Like the list, a click keeps focus where it was.
+    quick.addEventListener("pointerdown", (event) => event.preventDefault());
+    quick.addEventListener("click", (event) => {
+      const chip = event.target.closest?.(".aap-actor-picker-quick-button");
+      if (!chip || chip.disabled) return;
+      pickNewest(Number(chip.dataset.size));
+    });
+    quick.addEventListener("keydown", (event) => {
+      const chips = quickChips();
+      const index = chips.indexOf(document.activeElement);
+      if (index < 0) return;
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        chips[(index + step + chips.length) % chips.length].focus({ preventScroll: true });
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePopover(true);
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        if (event.shiftKey) search.focus({ preventScroll: true });
+        else closePopover(true);
       }
     });
     // pointerdown keeps focus in the search box, so typing continues after a click.
@@ -295,6 +400,7 @@
         actors = Array.isArray(nextActors) ? nextActors : [];
         loading = Boolean(status.loading);
         failed = Boolean(status.failed);
+        datesLoading = Boolean(status.datesLoading);
         if (open) {
           // Keep the order fixed while open; only add Actors that just arrived.
           const known = new Set(ordered.map((actor) => actor.id));
@@ -303,6 +409,7 @@
           ordered.push(...MODEL.order(actors.filter((actor) => !known.has(actor.id))));
           renderList();
         }
+        syncQuick();
         syncButton();
       },
       // Sync from the page (an account switch, say) without calling onChange.

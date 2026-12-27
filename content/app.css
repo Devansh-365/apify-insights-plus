@@ -781,6 +781,88 @@ body,
   box-shadow: 0 0 0 1px var(--aap-focus);
 }
 
+/* "Newest 5 · 10 · 15" under the search, styled like the 1m / 3m / 6m / 1y
+   control next to the picker. */
+.aap-actor-picker-quick {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 0 2px 0 8px;
+}
+
+.aap-actor-picker-quick[hidden],
+.aap-actor-picker-quick-note[hidden] {
+  display: none;
+}
+
+.aap-actor-picker-quick-label {
+  color: var(--aap-text-subtle);
+  font-size: var(--aap-font-sm);
+}
+
+.aap-actor-picker-quick-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 2px;
+  border: 1px solid var(--aap-range-border, var(--aap-field-border));
+  border-radius: var(--aap-radius);
+  background: var(--aap-range-surface-muted, transparent);
+}
+
+.aap-actor-picker-quick-button {
+  min-width: 32px;
+  height: 22px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--aap-radius-sm);
+  color: var(--aap-text-subtle);
+  background: transparent;
+  font: inherit;
+  font-size: var(--aap-font-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 22px;
+  cursor: pointer;
+  transition:
+    color var(--aap-motion-fast, 140ms) var(--aap-motion-standard, ease),
+    background-color var(--aap-motion-fast, 140ms) var(--aap-motion-standard, ease),
+    box-shadow var(--aap-motion-base, 180ms) var(--aap-motion-standard, ease);
+}
+
+.aap-actor-picker-quick-button:hover:not(:disabled) {
+  color: var(--aap-text);
+  background: var(--aap-hover);
+}
+
+.aap-actor-picker-quick-button[aria-pressed="true"],
+.aap-actor-picker-quick-button[aria-pressed="true"]:hover {
+  color: var(--aap-text);
+  background: var(--aap-bg);
+  box-shadow: var(--aap-shadow-raised);
+}
+
+.aap-actor-picker-quick-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.aap-actor-picker-quick-button:focus-visible {
+  outline: 2px solid var(--aap-focus);
+  outline-offset: 1px;
+}
+
+.aap-actor-picker-quick-note {
+  margin-left: auto;
+  color: var(--aap-text-subtle);
+  font-size: var(--aap-font-sm);
+}
+
 .aap-actor-picker-list {
   flex: 1 1 auto;
   min-height: 0;
