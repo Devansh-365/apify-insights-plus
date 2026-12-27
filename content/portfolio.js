@@ -343,6 +343,8 @@
         if (saved) {
           builds.byId = new Map(Object.entries(saved));
           builds.loadedAt = Number(persisted.data.loadedAt) || persisted.updatedAt || 0;
+          // The picker's "Newest" picks reuse these records' creation dates.
+          for (const [id, entry] of builds.byId) if (entry?.createdAt) self.AAP_ACTOR_DATES?.record(id, entry.createdAt);
         }
       }
       const known = builds.byId || new Map();
@@ -375,8 +377,10 @@
             const buildHistory = BUILD_IMPACT
               ? BUILD_IMPACT.updateHistory({ buildNumber, finishedAt: builtAt }, prevHistory)
               : prevHistory;
+            self.AAP_ACTOR_DATES?.record(row.id, data?.createdAt);
             next.set(row.id, {
               builtAt,
+              createdAt: data?.createdAt || null,
               modifiedAt: data?.modifiedAt || null,
               buildNumber,
               buildHistory,
@@ -389,6 +393,7 @@
               failedIds.add(row.id);
               throw error;
             }
+            self.AAP_ACTOR_DATES?.record(row.id, null);
             next.set(row.id, null);
           }
           return true;

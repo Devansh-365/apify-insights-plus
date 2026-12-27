@@ -28,6 +28,8 @@
     let loading = false;
     let failed = false;
     let datesLoading = false;
+    let datesDone = 0;
+    let datesTotal = 0;
     let applyTimer = null;
 
     const root = element("div", "aap-actor-picker");
@@ -131,7 +133,9 @@
       const sizes = MODEL.newestSizes(actors);
       const waiting = datesLoading && !sizes.length;
       quick.hidden = !sizes.length && !waiting;
-      quickNote.textContent = datesLoading ? "Loading dates…" : "";
+      quickNote.textContent = !datesLoading ? ""
+        : datesTotal ? `Loading dates… ${Math.min(datesDone, datesTotal)} of ${datesTotal}`
+        : "Loading dates…";
       quickNote.hidden = !datesLoading;
       const key = waiting ? "waiting" : sizes.join(",");
       if (key !== quickKey) {
@@ -401,6 +405,8 @@
         loading = Boolean(status.loading);
         failed = Boolean(status.failed);
         datesLoading = Boolean(status.datesLoading);
+        datesDone = Number(status.datesDone) || 0;
+        datesTotal = Number(status.datesTotal) || 0;
         if (open) {
           // Keep the order fixed while open; only add Actors that just arrived.
           const known = new Set(ordered.map((actor) => actor.id));
@@ -421,6 +427,14 @@
         if (open) renderList();
         syncButton();
       },
+      // Load progress only: no list redraw.
+      setDatesStatus(status = {}) {
+        datesLoading = Boolean(status.loading);
+        datesDone = Number(status.done) || 0;
+        datesTotal = Number(status.total) || 0;
+        syncQuick();
+      },
+      isOpen: () => open,
       selected: () => [...selected],
       close: () => closePopover(false),
       destroy() {

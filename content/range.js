@@ -184,14 +184,9 @@
   let actorPicker = null;
   // The Actors the picker offers, loaded once per account.
   let actorOptions = { account: null, owned: [], loading: false, failed: false, run: 0 };
-  // Creation dates for the picker's "Newest" picks, from each Actor's public
-  // record: { [id]: { c: ISO string or null, t: checked at } }. A date never
-  // changes, so only Actors not seen before are fetched. Actors without a
-  // public record (private ones) are checked again after a day.
-  const ACTOR_DATES_CACHE = "actor-created-v1";
-  const ACTOR_DATES_RECHECK_MS = 24 * 60 * 60 * 1000;
-  // wanted: the list was opened, so the missing dates should be fetched.
-  let actorDates = { account: null, byId: {}, restored: false, loading: false, wanted: false, run: 0 };
+  // Coalesces the date store's progress into one picker update per frame.
+  let actorDatesSyncTimer = null;
+  let actorDatesUnsubscribe = null;
   let exportState = { running: false, done: 0, total: 0, error: null };
   let rangeTooltip = null;
   let rangeTooltipState = {
@@ -313,7 +308,6 @@
   function resetActorFilter() {
     state.customActorIds = [];
     actorOptions = { account: null, owned: [], loading: false, failed: false, run: actorOptions.run + 1 };
-    actorDates = { account: null, byId: {}, restored: false, loading: false, wanted: false, run: actorDates.run + 1 };
     actorPicker?.setSelected([]);
     actorPicker?.setActors([]);
     if (actorPicker) loadActorOptions("background");
@@ -328,72 +322,56 @@
   function pickerActors() {
     const catalog = AAP_ACTOR_FILTER.normalize(catalogActors(state.rawData).map((actor) => ({ id: actor.actorId, title: actor.name })));
     const merged = AAP_ACTOR_FILTER.merge(actorOptions.owned, catalog);
-    if (actorDates.account !== filterAccount() || !AAP_ACTOR_FILTER.withCreatedAt) return merged;
-    const dates = {};
-    for (const [id, entry] of Object.entries(actorDates.byId)) if (entry?.c) dates[id] = entry.c;
-    return AAP_ACTOR_FILTER.withCreatedAt(merged, dates);
+    const dates = self.AAP_ACTOR_DATES?.snapshot().dates;
+    return dates && AAP_ACTOR_FILTER.withCreatedAt ? AAP_ACTOR_FILTER.withCreatedAt(merged, dates) : merged;
+  }
+
+  function datesStatus() {
+    const snapshot = self.AAP_ACTOR_DATES?.snapshot();
+    return { loading: Boolean(snapshot?.loading), done: snapshot?.done || 0, total: snapshot?.total || 0 };
   }
 
   function syncPickerActors() {
+    const dates = datesStatus();
     actorPicker?.setActors(pickerActors(), {
       loading: actorOptions.loading,
       failed: actorOptions.failed,
-      datesLoading: actorDates.loading,
+      datesLoading: dates.loading,
+      datesDone: dates.done,
+      datesTotal: dates.total,
     });
   }
 
-  // The saved dates, read once per account so a saved "Newest 5" pick is
-  // named on the button before the list is ever opened.
-  async function restoreActorDates() {
-    const account = filterAccount();
-    if (actorDates.account === account && actorDates.restored) return;
-    if (actorDates.account !== account) {
-      actorDates = { account, byId: {}, restored: false, loading: false, wanted: actorDates.wanted, run: actorDates.run + 1 };
-    }
-    const run = actorDates.run;
-    const saved = await self.AAP_CACHE?.getView?.(ACTOR_DATES_CACHE, Infinity, account).catch(() => null);
-    if (run !== actorDates.run) return;
-    const byId = saved?.hit && saved.data?.byId && typeof saved.data.byId === "object" ? saved.data.byId : {};
-    actorDates.byId = { ...byId, ...actorDates.byId };
-    actorDates.restored = true;
-  }
-
-  // Fetches the dates the picker still lacks. Runs when the list opens.
-  async function loadActorDates(priority = "foreground") {
-    if (!AAP_API.publicActorDetails || !AAP_API.pooled) return;
-    await restoreActorDates();
-    const account = filterAccount();
-    if (actorDates.account !== account || actorDates.loading) return;
-    const now = Date.now();
-    const targets = actorOptions.owned.filter((actor) => {
-      if (actor.createdAt || !actor.username || !actor.name) return false;
-      const entry = actorDates.byId[actor.id];
-      return !entry || (!entry.c && now - (Number(entry.t) || 0) >= ACTOR_DATES_RECHECK_MS);
-    });
-    if (!targets.length) {
-      syncPickerActors();
-      return;
-    }
-    const run = actorDates.run;
-    actorDates.loading = true;
-    syncPickerActors();
-    const found = {};
-    await AAP_API.pooled(targets, async (actor, index, { priority: itemPriority }) => {
-      try {
-        const response = await AAP_API.publicActorDetails(`${actor.username}/${actor.name}`, { priority: itemPriority, cacheMode: "no-store", tag: `actor-dates-${run}` });
-        const data = response?.data && typeof response.data === "object" ? response.data : response;
-        found[actor.id] = { c: typeof data?.createdAt === "string" ? data.createdAt : null, t: Date.now() };
-      } catch (error) {
-        // No public record: a private Actor. Other failures retry next time.
-        if (error?.status === 404) found[actor.id] = { c: null, t: Date.now() };
+  // New dates change which Actors are newest; progress alone only moves the
+  // "Loading dates" count.
+  let syncedDateCount = -1;
+  function onActorDates() {
+    if (actorDatesSyncTimer) return;
+    actorDatesSyncTimer = setTimeout(() => {
+      actorDatesSyncTimer = null;
+      if (!actorPicker) return;
+      const count = Object.keys(self.AAP_ACTOR_DATES?.snapshot().dates || {}).length;
+      if (count !== syncedDateCount) {
+        syncedDateCount = count;
+        syncPickerActors();
+      } else {
+        actorPicker.setDatesStatus?.(datesStatus());
       }
-      return true;
-    }, { priority });
-    if (run !== actorDates.run) return;
-    actorDates.byId = { ...actorDates.byId, ...found };
-    actorDates.loading = false;
-    self.AAP_CACHE?.setView?.(ACTOR_DATES_CACHE, { byId: actorDates.byId }, account).catch(() => {});
-    syncPickerActors();
+    }, 120);
+  }
+
+  // Starts as soon as the owned list is in, so the dates are usually ready
+  // before the picker is opened. Opening it raises the priority.
+  function loadActorDates(priority = "background") {
+    if (!self.AAP_ACTOR_DATES || !actorOptions.owned.length) return;
+    // Actors with data in the range come last: the portfolio fetches their
+    // records anyway, so by then most of their dates are in.
+    const inRange = new Set(catalogActors(state.rawData).map((actor) => actor.actorId));
+    const ordered = [
+      ...actorOptions.owned.filter((actor) => !inRange.has(actor.id)),
+      ...actorOptions.owned.filter((actor) => inRange.has(actor.id)),
+    ];
+    self.AAP_ACTOR_DATES.ensure(ordered, { priority }).catch(() => {});
   }
 
   async function loadActorOptions(priority = "foreground") {
@@ -417,11 +395,8 @@
       actorOptions.failed = true;
     }
     actorOptions.loading = false;
-    await restoreActorDates().catch(() => {});
-    if (run !== actorOptions.run) return;
     syncPickerActors();
-    // Opened while the list was still loading: fetch the dates now.
-    if (actorDates.wanted && actorOptions.owned.length) loadActorDates("foreground").catch(() => {});
+    loadActorDates(actorPicker?.isOpen?.() ? "foreground" : "background");
   }
 
   function onActorFilterChange(actorIds) {
@@ -647,11 +622,13 @@
       actorPicker?.destroy();
       actorPicker = AAP_ACTOR_PICKER.create({ onChange: onActorFilterChange });
       actorPicker.onOpen(() => {
-        actorDates.wanted = true;
         loadActorOptions("foreground");
-        // The owned list is already here: fetch the missing dates.
-        if (actorOptions.owned.length && !actorOptions.loading) loadActorDates("foreground").catch(() => {});
+        // The owned list is already here: fetch any missing dates now.
+        if (!actorOptions.loading) loadActorDates("foreground");
       });
+      actorDatesUnsubscribe?.();
+      actorDatesUnsubscribe = self.AAP_ACTOR_DATES?.subscribe(onActorDates) || null;
+      syncedDateCount = -1;
       actorPicker.setSelected(state.customActorIds);
       syncPickerActors();
       customControls.append(actorPicker.element);
@@ -2973,6 +2950,8 @@
         window.AAP_INSIGHTS_NAV?.removeViewToggle("monetization");
         actorPicker?.destroy();
         actorPicker = null;
+        actorDatesUnsubscribe?.();
+        actorDatesUnsubscribe = null;
         selector?.remove();
         selector = null;
         fromSelect = null;

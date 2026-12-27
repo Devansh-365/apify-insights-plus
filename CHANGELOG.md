@@ -2,6 +2,14 @@
 
 All notable changes are listed here, newest first. Versions follow [semantic versioning](https://semver.org): a major version for changes that need new permissions or change how data is handled, a minor version for new features, a patch version for fixes.
 
+## [1.1.2] - 2026-12-27
+
+No new permissions, and no change to what data is read, stored or sent.
+
+### Changed
+
+- **Newest Actor picks load sooner.** Creation dates start loading in the background when the Monetization page opens, instead of when the picker opens. Dates the portfolio already downloads are reused, so only the remaining Actors are fetched. Opening the picker moves every remaining request ahead of the charts, and the picker shows how many dates are left ("Loading dates… 34 of 120").
+
 ## [1.1.1] - 2026-12-27
 
 No new permissions, and no change to what data is read, stored or sent.
