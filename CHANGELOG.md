@@ -2,6 +2,14 @@
 
 All notable changes are listed here, newest first. Versions follow [semantic versioning](https://semver.org): a major version for changes that need new permissions or change how data is handled, a minor version for new features, a patch version for fixes.
 
+## [1.1.3] - 2026-12-27
+
+No new permissions, and no change to what data is read, stored or sent.
+
+### Changed
+
+- **Exact totals on the Monetization chart.** The Costs, Revenue and Profit boxes show the full amount to the cent instead of rounding to thousands, matching the portfolio table and the tooltips.
+
 ## [1.1.2] - 2026-12-27
 
 No new permissions, and no change to what data is read, stored or sent.

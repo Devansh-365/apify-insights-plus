@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Insights Plus for Apify",
   "short_name": "Insights+",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Date ranges, per-Actor breakdowns and account-wide tables for Apify Console Insights, plus run and user stats on Store pages.",
   "author": "Devansh Tiwari",
   "homepage_url": "https://github.com/Devansh-365/apify-insights-plus",

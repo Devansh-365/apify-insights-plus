@@ -1137,20 +1137,16 @@
     return Number(value || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
   }
 
-  function compactMoney(value) {
-    const amount = Number(value || 0);
-    const abs = Math.abs(amount);
-    const sign = amount < 0 ? "-" : "";
-    if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
-    if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
-    return AAPF.money(amount);
+  // Exact to the cent, as on the rest of the page, never rounded to thousands.
+  function exactMoney(value) {
+    return AAPF.money(Number(value || 0));
   }
 
   function updateMoneySummary(wrapper, data) {
     const values = {
-      costUsd: compactMoney(data.totals.cost),
-      revenueUsd: compactMoney(data.totals.revenue),
-      profitUsd: compactMoney(data.totals.profit),
+      costUsd: exactMoney(data.totals.cost),
+      revenueUsd: exactMoney(data.totals.revenue),
+      profitUsd: exactMoney(data.totals.profit),
       margin: data.totals.margin == null ? "–" : AAPF.pct(data.totals.margin),
     };
     for (const [id, value] of Object.entries(values)) {
